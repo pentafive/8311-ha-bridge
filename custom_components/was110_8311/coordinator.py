@@ -28,6 +28,16 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# One poll runs a single chained command (EEPROM reads, pontop, omci_pipe).
+# It normally returns in a second or two, but has been seen to overrun 10 s
+# on a healthy ONU, which cost a whole poll and an SSH reconnect each time.
+COMMAND_TIMEOUT = 30
+
+
+def _shorten(command: str, limit: int = 80) -> str:
+    """Trim a long chained command for log messages."""
+    return command if len(command) <= limit else f"{command[:limit]}..."
+
 
 class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Coordinator to manage 8311 ONU data fetching."""
@@ -111,16 +121,20 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             result = await asyncio.wait_for(
                 self._connection.run(command, check=True),
-                timeout=10,
+                timeout=COMMAND_TIMEOUT,
             )
             return result.stdout.strip()
         except TimeoutError:
-            _LOGGER.warning("Command timed out: %s", command)
+            _LOGGER.warning(
+                "Command timed out after %ss: %s",
+                COMMAND_TIMEOUT,
+                _shorten(command),
+            )
             self._was_disconnected = True
             await self._close_connection()
             return None
         except asyncssh.ProcessError as err:
-            _LOGGER.warning("Command failed: %s - %s", command, err)
+            _LOGGER.warning("Command failed: %s - %s", _shorten(command), err)
             return None
         except (OSError, asyncssh.Error) as err:
             _LOGGER.warning("SSH error: %s", err)

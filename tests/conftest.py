@@ -4,8 +4,15 @@ from __future__ import annotations
 from collections.abc import Generator
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import asyncssh
 import pytest
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PORT, CONF_USERNAME
+
+
+@pytest.fixture(autouse=True)
+def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
+    """Let Home Assistant load the integration from custom_components/."""
+    return
 
 
 @pytest.fixture
@@ -67,7 +74,8 @@ def mock_asyncssh() -> Generator[MagicMock]:
         mock_conn.wait_closed = AsyncMock()
 
         mock_ssh.connect = AsyncMock(return_value=mock_conn)
-        mock_ssh.PermissionDenied = Exception
-        mock_ssh.Error = Exception
+        mock_ssh.PermissionDenied = asyncssh.PermissionDenied
+        mock_ssh.HostKeyNotVerifiable = asyncssh.HostKeyNotVerifiable
+        mock_ssh.Error = asyncssh.Error
 
         yield mock_ssh

@@ -131,13 +131,26 @@ class WAS110ConfigFlow(ConfigFlow, domain=DOMAIN):
             )
 
             if not errors:
-                return self.async_update_reload_and_abort(
+                # The entry must be reloaded exactly once: after an auth
+                # failure the coordinator stops polling until it is set up
+                # again. The update listener does that, but only if it exists
+                # (it is registered after a successful setup) and only if the
+                # data actually changed. Check the listener before updating:
+                # its reload can remove it before the update call returns.
+                had_listener = bool(reauth_entry.update_listeners)
+                changed = self.hass.config_entries.async_update_entry(
                     reauth_entry,
-                    data_updates={
+                    data={
+                        **reauth_entry.data,
                         CONF_USERNAME: user_input[CONF_USERNAME],
                         CONF_PASSWORD: user_input[CONF_PASSWORD],
                     },
                 )
+                if not (changed and had_listener):
+                    self.hass.config_entries.async_schedule_reload(
+                        reauth_entry.entry_id
+                    )
+                return self.async_abort(reason="reauth_successful")
 
         return self.async_show_form(
             step_id="reauth_confirm",
@@ -158,17 +171,17 @@ class WAS110ConfigFlow(ConfigFlow, domain=DOMAIN):
 
     @staticmethod
     @callback
-    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+    def async_get_options_flow(_config_entry: ConfigEntry) -> OptionsFlow:
         """Get the options flow for this handler."""
-        return WAS110OptionsFlowHandler(config_entry)
+        return WAS110OptionsFlowHandler()
 
 
 class WAS110OptionsFlowHandler(OptionsFlow):
-    """Handle options flow for 8311 ONU."""
+    """Handle options flow for 8311 ONU.
 
-    def __init__(self, config_entry: ConfigEntry) -> None:
-        """Initialize options flow."""
-        self.config_entry = config_entry
+    Home Assistant provides `self.config_entry`; assigning it raises on
+    current versions.
+    """
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None

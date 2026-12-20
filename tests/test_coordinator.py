@@ -1,14 +1,22 @@
 """Tests for the WAS110 coordinator health monitoring."""
 from __future__ import annotations
 
+import asyncio
 from collections import deque
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PORT, CONF_USERNAME
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
-from custom_components.was110_8311.coordinator import WAS110Coordinator
+from custom_components.was110_8311.coordinator import (
+    COMMAND_TIMEOUT,
+    WAS110Coordinator,
+    _shorten,
+)
+from custom_components.was110_8311.sensor import SENSOR_DESCRIPTIONS, WAS110Sensor
 
 
 @pytest.fixture
@@ -127,13 +135,20 @@ class TestRollingAvailability:
         data = await coordinator._async_update_data()
         assert data["availability_pct"] == 100.0
 
-    def test_availability_with_failures(self, coordinator):
-        """Test availability calculation with mixed results."""
+    async def test_availability_with_failures(self, coordinator):
+        """The reported availability reflects a mixed history, not a constant."""
         coordinator._poll_results = deque(
-            [True] * 50 + [False] * 10, maxlen=60
+            [True] * 49 + [False] * 10, maxlen=60
         )
-        pct = round(sum(coordinator._poll_results) / len(coordinator._poll_results) * 100, 1)
-        assert pct == 83.3
+        coordinator._connection = MagicMock()
+        coordinator._connection.is_closed = MagicMock(return_value=False)
+        coordinator._connection.run = AsyncMock(
+            return_value=MagicMock(stdout="---SYSTEM_INFO---\n100.0 90.0\n---END---")
+        )
+
+        data = await coordinator._async_update_data()  # one more success: 50 of 60
+
+        assert data["availability_pct"] == 83.3
 
     def test_rolling_window_maxlen(self, coordinator):
         """Test deque maxlen limits to 60 entries."""
@@ -166,12 +181,42 @@ class TestRebootDetection:
         mock_result.stdout = "---SYSTEM_INFO---\n120.0 100.0\nMem: 999424 559564 316024 2804 123836 408896\n---END---"
         coordinator._connection.run = AsyncMock(return_value=mock_result)
 
+        before = datetime.now(UTC)
         data = await coordinator._async_update_data()
 
         assert coordinator._reboot_count == 1
-        assert coordinator._last_reboot_detected is not None
         assert data["onu_reboot_count"] == 1
-        assert data["last_reboot_detected"] is not None
+        # a timestamp sensor needs an aware datetime, not an ISO string
+        detected = data["last_reboot_detected"]
+        assert isinstance(detected, datetime)
+        assert detected.tzinfo is not None
+        assert before - timedelta(seconds=1) <= detected <= datetime.now(UTC)
+
+        # the timestamp is remembered on later polls with normal uptime
+        mock_result.stdout = mock_result.stdout.replace("120.0", "180.0")
+        data = await coordinator._async_update_data()
+        assert data["last_reboot_detected"] == detected
+        assert data["onu_reboot_count"] == 1
+
+    def test_last_reboot_sensor_state(self, coordinator):
+        """The timestamp sensor accepts what the coordinator stores."""
+        (description,) = [
+            d for d in SENSOR_DESCRIPTIONS if d.key == "last_reboot_detected"
+        ]
+        assert description.device_class is SensorDeviceClass.TIMESTAMP
+        sensor = WAS110Sensor(coordinator, description)
+
+        coordinator.data = {"last_reboot_detected": None}
+        assert sensor.state is None
+
+        detected = datetime(2026, 10, 30, 8, 51, 54, tzinfo=UTC)
+        coordinator.data = {"last_reboot_detected": detected}
+        assert sensor.state == "2026-10-30T08:51:54+00:00"
+
+        # what v2.2.0 stored: Home Assistant rejects it on every state write
+        coordinator.data = {"last_reboot_detected": detected.isoformat()}
+        with pytest.raises(ValueError, match="timestamp device class"):
+            _ = sensor.state
 
     async def test_no_reboot_on_increasing_uptime(self, coordinator):
         """Test no reboot detected when uptime increases normally."""
@@ -187,6 +232,76 @@ class TestRebootDetection:
 
         assert coordinator._reboot_count == 0
         assert data["onu_reboot_count"] == 0
+        assert data["last_reboot_detected"] is None
+
+
+class TestCommandTimeout:
+    """Test the per-poll command timeout and its log line."""
+
+    async def test_command_runs_under_command_timeout(self, coordinator):
+        """The chained command gets COMMAND_TIMEOUT, not the old 10 s."""
+        mock_conn = MagicMock()
+        mock_conn.is_closed = MagicMock(return_value=False)
+        mock_conn.run = AsyncMock(return_value=MagicMock(stdout=" ok \n"))
+        coordinator._connection = mock_conn
+
+        with patch(
+            "custom_components.was110_8311.coordinator.asyncio.wait_for",
+            wraps=asyncio.wait_for,
+        ) as mock_wait_for:
+            assert await coordinator._async_run_command("test") == "ok"
+
+        assert mock_wait_for.call_args.kwargs["timeout"] == COMMAND_TIMEOUT
+        assert COMMAND_TIMEOUT == 30
+        # a failed command must raise, so check=True has to reach asyncssh
+        assert mock_conn.run.call_args.kwargs == {"check": True}
+
+    async def test_timeout_logs_a_short_command(self, coordinator, caplog):
+        """A timeout must not dump the whole chained command into the log."""
+        mock_conn = MagicMock()
+        mock_conn.is_closed = MagicMock(return_value=False)
+        mock_conn.close = MagicMock()
+        mock_conn.wait_closed = AsyncMock()
+        mock_conn.run = AsyncMock(side_effect=TimeoutError)
+        coordinator._connection = mock_conn
+        long_command = "echo '---EEPROM50---' && " + "cat /sys/x && " * 40 + "echo END"
+
+        assert await coordinator._async_run_command(long_command) is None
+
+        (record,) = [r for r in caplog.records if "timed out" in r.getMessage()]
+        message = record.getMessage()
+        assert f"after {COMMAND_TIMEOUT}s" in message
+        assert "---EEPROM50---" in message
+        assert "echo END" not in message
+        assert len(message) < 150
+
+    async def test_failed_command_logs_a_short_command(self, coordinator, caplog):
+        """A non-zero exit must not dump the whole chained command either."""
+        import asyncssh
+
+        mock_conn = MagicMock()
+        mock_conn.is_closed = MagicMock(return_value=False)
+        mock_conn.run = AsyncMock(
+            side_effect=asyncssh.ProcessError({}, "sh", None, 1, None, 1, "", "boom")
+        )
+        coordinator._connection = mock_conn
+        long_command = "echo '---EEPROM50---' && " + "cat /sys/x && " * 40 + "echo END"
+
+        assert await coordinator._async_run_command(long_command) is None
+
+        (record,) = [r for r in caplog.records if "Command failed" in r.getMessage()]
+        assert "---EEPROM50---" in record.getMessage()
+        assert "echo END" not in record.getMessage()
+        assert f"Command failed: {long_command[:80]}... - " in record.getMessage()
+        # a failed command is not a broken session: keep it
+        assert coordinator._connection is mock_conn
+        assert coordinator._was_disconnected is False
+
+    def test_shorten(self):
+        """Short commands pass through, long ones are cut with an ellipsis."""
+        assert _shorten("pon psg") == "pon psg"
+        assert _shorten("x" * 80) == "x" * 80
+        assert _shorten("x" * 81) == "x" * 80 + "..."
 
 
 class TestSSHConnectionLeak:
@@ -205,6 +320,7 @@ class TestSSHConnectionLeak:
 
         assert result is None
         mock_conn.close.assert_called_once()
+        mock_conn.wait_closed.assert_awaited_once()
         assert coordinator._connection is None
         assert coordinator._was_disconnected is True
 
@@ -221,7 +337,9 @@ class TestSSHConnectionLeak:
 
         assert result is None
         mock_conn.close.assert_called_once()
+        mock_conn.wait_closed.assert_awaited_once()
         assert coordinator._connection is None
+        assert coordinator._was_disconnected is True
 
     async def test_reconnection_counted(self, coordinator):
         """Test SSH reconnection is counted after disconnect."""
