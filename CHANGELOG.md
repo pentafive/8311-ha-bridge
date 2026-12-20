@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.1] - 2026-12-19
+
+### Fixed
+- **Configure dialog crash** — Opening the integration's options failed with `AttributeError: property 'config_entry' of 'WAS110OptionsFlowHandler' object has no setter` on current Home Assistant, so the scan interval could not be changed. Home Assistant provides the config entry itself; the handler no longer assigns it. Thanks to [@posixx](https://github.com/posixx) for the report and fix. ([#5](https://github.com/pentafive/8311-ha-bridge/issues/5))
+- **Last Reboot Detected sensor** — The coordinator stored an ISO string for a timestamp sensor. After the first detected ONU reboot, Home Assistant rejected the state on every poll (`ValueError: Invalid datetime`). It now stores an aware `datetime`. Thanks to [@payk24](https://github.com/payk24). ([#4](https://github.com/pentafive/8311-ha-bridge/pull/4))
+- **Missed polls from a slow ONU** — The chained SSH command had a 10-second limit, and an overrun cost a whole poll plus an SSH reconnect. The limit is now 30 seconds.
+- **Log noise on timeout** — A timed-out or failed command logged the entire chained command line. The message now shows the first 80 characters.
+- **Reauthentication** — Reloads the integration exactly once after credentials are confirmed (previously twice), and no longer combines a reload helper with the entry's update listener, which Home Assistant has deprecated.
+
+### Added
+- **Marketplace metadata** — `categories` and `connectivity` in the manifest, and brand images in `custom_components/was110_8311/brand/` so the Home Assistant Marketplace can show them before install.
+- **Tests in CI** — The test suite now runs on pushes and pull requests to `main`, and covers the options flow, reauthentication, reload behaviour, the timestamp sensor and the command timeout.
+
+### Changed
+- Minimum Home Assistant version is now **2024.12** (`hacs.json`). The options flow now relies on the config entry Home Assistant provides, which older versions do not have.
+- README install steps describe the Home Assistant Marketplace (HACS on Home Assistant older than 2026.11).
+
+---
+
 ## [2.2.0] - 2026-03-25
 
 ### Fixed

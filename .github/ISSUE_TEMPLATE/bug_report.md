@@ -10,8 +10,8 @@ assignees: ''
 A clear description of what the bug is.
 
 ## Environment
-- **8311-ha-bridge version**: (e.g., 1.0.2)
-- **Deployment method**: Docker / Python venv / systemd
+- **8311-ha-bridge version**: (e.g., 2.2.1)
+- **Deployment method**: Home Assistant integration (Marketplace/HACS) / Docker / Python venv / systemd
 - **Python version** (if not Docker):
 - **WAS-110 firmware version**:
 - **Home Assistant version**:

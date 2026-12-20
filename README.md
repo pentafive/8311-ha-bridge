@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/hacs/integration"><img src="https://img.shields.io/badge/HACS-Custom-41BDF5.svg" alt="HACS Custom"></a>
+  <a href="https://www.home-assistant.io/integrations/marketplace"><img src="https://img.shields.io/badge/Home%20Assistant-Marketplace-41BDF5.svg" alt="Home Assistant Marketplace"></a>
   <a href="https://github.com/pentafive/8311-ha-bridge/releases"><img src="https://img.shields.io/github/v/release/pentafive/8311-ha-bridge" alt="GitHub Release"></a>
   <a href="https://github.com/pentafive/8311-ha-bridge/blob/main/LICENSE"><img src="https://img.shields.io/github/license/pentafive/8311-ha-bridge" alt="License"></a>
   <a href="https://buymeacoffee.com/pentafive"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee"></a>
@@ -20,7 +20,7 @@ Monitor your XGS-PON fiber ONU running [8311 community firmware](https://github.
 - **Device Information** - Vendor, part number, firmware bank, PON mode, OLT vendor
 - **System Monitoring** - CPU load, memory usage, ONU uptime
 - **Health Monitoring** - Rolling availability, error tracking, SSH reconnection counting, ONU reboot detection
-- **Two Deployment Options** - Native HACS integration or Docker/MQTT bridge
+- **Two Deployment Options** - Native Home Assistant integration or Docker/MQTT bridge
 
 ## Supported Hardware
 
@@ -31,17 +31,22 @@ This integration works with any XGS-PON ONU running **8311 community firmware**,
 
 ## Installation
 
-### Option 1: HACS (Recommended)
+### Option 1: Home Assistant Integration (Recommended)
 
-1. Open HACS in Home Assistant
-2. Click the three dots menu → **Custom repositories**
-3. Add `https://github.com/pentafive/8311-ha-bridge` as an **Integration**
-4. Search for "8311 ONU Monitor" and install
-5. Restart Home Assistant
-6. Go to **Settings → Devices & Services → Add Integration**
-7. Search for "8311 ONU Monitor" and configure
+<!-- ha-marketplace:exclude-start -->
+Install it from the Home Assistant Marketplace:
 
-### Option 2: Docker/MQTT Bridge
+1. Open **Settings → Marketplace** (Home Assistant 2026.11 or newer; on older versions, open **HACS**)
+2. Search for "8311 ONU Monitor" and install it
+3. Restart Home Assistant if asked (HACS always needs a restart)
+
+Then set it up:
+<!-- ha-marketplace:exclude-end -->
+
+1. Go to **Settings → Devices & Services → Add Integration**
+2. Search for "8311 ONU Monitor" and configure
+
+### Option 2: Docker/MQTT Bridge (standalone alternative)
 
 For users who prefer container deployment or need MQTT-based integration:
 
@@ -82,7 +87,7 @@ See [Alternative Deployments](https://github.com/pentafive/8311-ha-bridge/wiki/A
 
 ## Configuration
 
-### HACS Integration
+### Home Assistant Integration
 
 Configure via the UI - no YAML required:
 - **Host** - IP address of your ONU (usually `192.168.11.1`)
@@ -116,7 +121,7 @@ All configuration via environment variables. See `.env.example` for the full lis
 
 - **ONU Device** - Any XGS-PON ONU with [8311 community firmware](https://github.com/up-n-atom/8311)
 - **SSH Access** - SSH enabled on the ONU (default: `root@192.168.11.1`)
-- **Home Assistant** - 2024.1.0 or newer (for HACS integration)
+- **Home Assistant** - 2024.12 or newer (for the integration)
 
 ### For Docker Bridge Only
 - **MQTT Broker** - Mosquitto or compatible broker
@@ -143,9 +148,10 @@ See [CHANGELOG.md](CHANGELOG.md) for full release history.
 
 | Version | Type | Description |
 |---------|------|-------------|
-| 2.2.0 | HACS | SSH leak complete fix, PON alarms, GEM traffic, OLT vendor, CPU load |
+| 2.2.1 | Integration | Configure dialog fix, last-reboot timestamp fix, 30 s command timeout, Marketplace metadata |
+| 2.2.0 | Integration | SSH leak complete fix, PON alarms, GEM traffic, OLT vendor, CPU load |
 | 2.1.0 | Both | Health monitoring sensors, SSH leak fix, MQTT LWT |
-| 2.0.0 | HACS | Native Home Assistant integration |
+| 2.0.0 | Integration | Native Home Assistant integration |
 | 1.0.x | Docker | MQTT bridge for container deployment |
 
 ## Support

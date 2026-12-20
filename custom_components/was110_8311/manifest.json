@@ -1,13 +1,16 @@
 {
   "domain": "was110_8311",
   "name": "8311 ONU Monitor",
+  "categories": ["computers_network.routers_network"],
   "codeowners": ["@pentafive"],
   "config_flow": true,
+  "connectivity": ["network"],
   "dependencies": [],
   "documentation": "https://github.com/pentafive/8311-ha-bridge",
   "integration_type": "device",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/pentafive/8311-ha-bridge/issues",
+  "loggers": ["asyncssh"],
   "requirements": ["asyncssh>=2.21.0"],
-  "version": "2.2.0"
+  "version": "2.2.1"
 }

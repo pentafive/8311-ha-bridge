@@ -21,19 +21,26 @@ Welcome to the 8311 HA Bridge wiki - documentation for monitoring your XGS-PON O
 - Voltage and TX Bias Current
 - Optic Temperature
 
+**Fiber Traffic (v2.2.0+):**
+- GEM Downstream/Upstream (bytes)
+- GEM Key Errors
+
 **System Health:**
 - CPU Temperatures (CPU0, CPU1)
+- CPU Load (1m, 5m, 15m)
 - Memory Usage (% and KB)
 - ONU Uptime
 
 **Network Status:**
 - PON Link Status with state codes
+- PON Alarms (LOS, LODS, LOF detection)
 - PON State (O5.1 Associated, etc.)
 - Ethernet Speed (10Gbps)
 - SSH Connection Health
 
 **Device Info:**
 - ISP Detection (AT&T, Frontier, Bell Canada, etc.)
+- OLT Vendor (ISP equipment identification)
 - Vendor, Part Number, Hardware Revision
 - Module Type (potron, bfw)
 - PON Mode (XGS-PON)
@@ -54,15 +61,16 @@ Works with any ONU running **8311 community firmware**:
 
 ## Installation Options
 
-### Option 1: HACS Integration (Recommended)
+### Option 1: Home Assistant Integration (Recommended)
 
 Native Home Assistant integration with UI configuration:
 
-1. Open HACS → Custom repositories
-2. Add `https://github.com/pentafive/8311-ha-bridge` as Integration
-3. Install "8311 ONU Monitor"
-4. Restart Home Assistant
-5. Add integration via Settings → Devices & Services
+1. Open **Settings → Marketplace** (Home Assistant 2026.11 or newer; on older versions, open **HACS**)
+2. Search for "8311 ONU Monitor" and install it
+3. Restart Home Assistant if asked (HACS always needs a restart)
+4. Add the integration via Settings → Devices & Services
+
+Requires Home Assistant 2024.12 or newer.
 
 ### Option 2: Docker/MQTT Bridge
 
@@ -82,14 +90,15 @@ See [README](https://github.com/pentafive/8311-ha-bridge#readme) for detailed in
 
 ### Sensors
 
-![Sensors List](https://raw.githubusercontent.com/pentafive/8311-ha-bridge/main/images/sensors-list.png)
-![Diagnostic Sensors](https://raw.githubusercontent.com/pentafive/8311-ha-bridge/main/images/sensors-diagnostic.png)
+| Sensors | Diagnostics |
+|---------|-------------|
+| ![Sensors](https://raw.githubusercontent.com/pentafive/8311-ha-bridge/main/images/sensors-list.png) | ![Diagnostics](https://raw.githubusercontent.com/pentafive/8311-ha-bridge/main/images/sensors-diagnostic.png) |
 
 ## Getting Started
 
 1. Install [8311 community firmware](https://github.com/up-n-atom/8311) on your ONU
 2. Configure network routing (see [[UCG-Fiber-Setup]] for UniFi)
-3. Choose HACS or Docker deployment
+3. Choose the Home Assistant integration or the Docker deployment
 4. Sensors appear automatically in Home Assistant
 
 ## Contributing
