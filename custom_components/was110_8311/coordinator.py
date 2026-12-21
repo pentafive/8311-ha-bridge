@@ -36,7 +36,12 @@ COMMAND_TIMEOUT = 30
 # Reboot in a detached background shell, as the 8311 firmware's own upgrade
 # script does, so the SSH command returns before the ONU goes down. The
 # redirects release the SSH channel; the delay lets the reply get back.
-REBOOT_COMMAND = "( sleep 2; reboot ) >/dev/null 2>&1 </dev/null &"
+# The `command -v` check runs first, so a missing reboot fails the command
+# instead of failing silently in the background.
+REBOOT_COMMAND = (
+    "command -v reboot >/dev/null && "
+    "{ ( sleep 2; reboot ) >/dev/null 2>&1 </dev/null & }"
+)
 
 
 def _shorten(command: str, limit: int = 80) -> str:
@@ -676,12 +681,14 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def async_reboot(self) -> None:
         """Reboot the ONU over the existing SSH session."""
+        # The session is left open: closing it here could take the pending
+        # reboot down with it on some SSH servers, and would break a poll
+        # running at the same moment. The reboot ends the session anyway.
         if await self._async_run_command(REBOOT_COMMAND) is None:
-            raise HomeAssistantError(f"Could not send the reboot command to {self.host}")
+            raise HomeAssistantError(
+                f"Could not send the reboot command to {self.host}; see the log"
+            )
         _LOGGER.info("Reboot command sent to ONU %s", self.host)
-        # The session dies with the ONU. Drop it now so the next poll opens a
-        # fresh one instead of waiting out the command timeout on a dead one.
-        await self._close_connection()
 
     async def async_close(self) -> None:
         """Close the SSH connection."""

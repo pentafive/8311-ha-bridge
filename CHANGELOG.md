@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Restart button** — A `Restart` button (configuration entity) on the ONU device reboots the ONU over the integration's existing SSH session. The reboot runs detached, as the firmware's own upgrade script does, so the command returns before the ONU goes down; the session is then closed so the next poll reconnects cleanly. The reboot is counted by the existing ONU Reboot Count sensor. Pressing it interrupts the fiber connection until the ONU is back up.
+- **Restart button** — A `Restart` button (configuration entity) on the ONU device reboots the ONU over the integration's existing SSH session. The reboot runs detached, as the firmware's own upgrade script does, so the command returns before the ONU goes down. If `reboot` is missing or the ONU cannot be reached, the press shows an error. The button stays available when polls fail, since that is when a restart is most useful. Once the ONU is back, the next successful poll sees its uptime reset and the ONU Reboot Count sensor counts it. Pressing it interrupts the fiber connection until the ONU is back up.
 
 ## [2.2.1] - 2026-12-19
 

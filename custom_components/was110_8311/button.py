@@ -16,7 +16,9 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN, MANUFACTURER, MODEL
 from .coordinator import WAS110Coordinator
 
-RESTART_DESCRIPTION = ButtonEntityDescription(
+PARALLEL_UPDATES = 1
+
+RESTART_DESCRIPTION =ButtonEntityDescription(
     key="restart",
     name="Restart",
     device_class=ButtonDeviceClass.RESTART,
@@ -63,6 +65,14 @@ class WAS110RestartButton(CoordinatorEntity[WAS110Coordinator], ButtonEntity):
             sw_version=device_info.get("firmware_bank"),
             hw_version=device_info.get("hardware_revision"),
         )
+
+    @property
+    def available(self) -> bool:
+        """Stay usable when polls fail, which is when a restart is most wanted.
+
+        A press on an unreachable ONU raises an error the user sees.
+        """
+        return True
 
     async def async_press(self) -> None:
         """Reboot the ONU."""

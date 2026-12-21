@@ -1,6 +1,9 @@
 """Tests for the ONU restart button."""
 from __future__ import annotations
 
+import subprocess
+import time
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import asyncssh
@@ -13,11 +16,13 @@ from homeassistant.const import (
     CONF_PASSWORD,
     CONF_PORT,
     CONF_USERNAME,
+    STATE_UNAVAILABLE,
     EntityCategory,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.was110_8311.const import CONF_SCAN_INTERVAL, DOMAIN
@@ -61,25 +66,17 @@ def coordinator(hass: HomeAssistant) -> WAS110Coordinator:
 class TestCoordinatorReboot:
     """The coordinator sends the reboot and handles the session around it."""
 
-    async def test_reboot_sends_detached_command_and_drops_session(self, coordinator):
+    async def test_reboot_sends_command_and_keeps_session(self, coordinator):
         conn = _connection(AsyncMock(return_value=MagicMock(stdout="")))
         coordinator._connection = conn
 
         await coordinator.async_reboot()
 
         assert conn.run.await_args.args == (REBOOT_COMMAND,)
-        # the session dies with the ONU, so it is closed straight away
-        conn.close.assert_called_once()
-        assert coordinator._connection is None
-        # a planned close is not counted as a lost connection
+        # closing the session could take the pending reboot down with it
+        conn.close.assert_not_called()
+        assert coordinator._connection is conn
         assert coordinator._was_disconnected is False
-
-    def test_reboot_command_is_detached(self):
-        """The command must return at once and not hold the SSH channel."""
-        assert REBOOT_COMMAND.rstrip().endswith("&")
-        assert ">/dev/null" in REBOOT_COMMAND
-        assert "2>&1" in REBOOT_COMMAND
-        assert "</dev/null" in REBOOT_COMMAND
 
     async def test_failed_reboot_raises(self, coordinator):
         conn = _connection(
@@ -103,6 +100,45 @@ class TestCoordinatorReboot:
             pytest.raises(HomeAssistantError),
         ):
             await coordinator.async_reboot()
+
+
+class TestRebootCommandInAShell:
+    """Run the real command in /bin/sh with a stand-in `reboot` on PATH."""
+
+    @staticmethod
+    def _run(tmp_path: Path, with_reboot: bool) -> tuple[int, float, Path]:
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        marker = tmp_path / "rebooted"
+        if with_reboot:
+            shim = bin_dir / "reboot"
+            shim.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+            shim.chmod(0o755)
+        start = time.monotonic()
+        # capture_output gives the shell pipes, as an SSH exec channel does:
+        # run() only returns once nothing holds them open any more
+        result = subprocess.run(
+            ["/bin/sh", "-c", REBOOT_COMMAND],
+            capture_output=True,
+            env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+            check=False,
+        )
+        return result.returncode, time.monotonic() - start, marker
+
+    def test_returns_at_once_then_reboots(self, tmp_path):
+        code, elapsed, marker = self._run(tmp_path, with_reboot=True)
+
+        assert code == 0
+        assert elapsed < 1, "the command held its output open until the reboot"
+        assert not marker.exists(), "the reboot ran before the command returned"
+        deadline = time.monotonic() + 5
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert marker.exists(), "the background reboot never ran"
+
+    def test_missing_reboot_fails_the_command(self, tmp_path):
+        code, _, _ = self._run(tmp_path, with_reboot=False)
+        assert code != 0
 
 
 async def test_restart_button_entity(hass: HomeAssistant) -> None:
@@ -137,6 +173,11 @@ async def test_restart_button_entity(hass: HomeAssistant) -> None:
         )
 
         assert commands.count(REBOOT_COMMAND) == 1
-        conn.close.assert_called_once()
+        conn.close.assert_not_called()
+
+        # a failed poll makes the sensors unavailable, but not the button
+        entry.runtime_data.async_set_update_error(UpdateFailed("poll timed out"))
+        await hass.async_block_till_done()
+        assert hass.states.get(entity_id).state != STATE_UNAVAILABLE
 
         await hass.config_entries.async_unload(entry.entry_id)
