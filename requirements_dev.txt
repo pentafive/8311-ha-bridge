@@ -4,6 +4,10 @@ pytest>=8.0.0
 pytest-asyncio>=0.23.0
 # Pins a matching Home Assistant release and provides the hass test fixtures
 pytest-homeassistant-custom-component>=0.13.300
+# habluetooth 10 (2026-12-20) removed a function the Home Assistant test
+# fixtures patch, which fails every test at setup. Drop this line once the
+# plugin above supports it.
+habluetooth<10
 
 # Runtime dependency of the integration (see manifest.json)
 asyncssh>=2.21.0
