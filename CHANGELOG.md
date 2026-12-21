@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Restart button** — A `Restart` button (configuration entity) on the ONU device reboots the ONU over the integration's existing SSH session. The reboot runs detached, as the firmware's own upgrade script does, so the command returns before the ONU goes down; the session is then closed so the next poll reconnects cleanly. The reboot is counted by the existing ONU Reboot Count sensor. Pressing it interrupts the fiber connection until the ONU is back up.
+
 ## [2.2.1] - 2026-12-19
 
 ### Fixed

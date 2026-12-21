@@ -14,7 +14,7 @@ import asyncssh
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PORT, CONF_USERNAME
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
@@ -32,6 +32,11 @@ _LOGGER = logging.getLogger(__name__)
 # It normally returns in a second or two, but has been seen to overrun 10 s
 # on a healthy ONU, which cost a whole poll and an SSH reconnect each time.
 COMMAND_TIMEOUT = 30
+
+# Reboot in a detached background shell, as the 8311 firmware's own upgrade
+# script does, so the SSH command returns before the ONU goes down. The
+# redirects release the SSH channel; the delay lets the reply get back.
+REBOOT_COMMAND = "( sleep 2; reboot ) >/dev/null 2>&1 </dev/null &"
 
 
 def _shorten(command: str, limit: int = 80) -> str:
@@ -668,6 +673,15 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         if mw <= 0:
             return -100.0
         return round(10 * math.log10(mw), 2)
+
+    async def async_reboot(self) -> None:
+        """Reboot the ONU over the existing SSH session."""
+        if await self._async_run_command(REBOOT_COMMAND) is None:
+            raise HomeAssistantError(f"Could not send the reboot command to {self.host}")
+        _LOGGER.info("Reboot command sent to ONU %s", self.host)
+        # The session dies with the ONU. Drop it now so the next poll opens a
+        # fresh one instead of waiting out the command timeout on a dead one.
+        await self._close_connection()
 
     async def async_close(self) -> None:
         """Close the SSH connection."""

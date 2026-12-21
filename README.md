@@ -20,6 +20,7 @@ Monitor your XGS-PON fiber ONU running [8311 community firmware](https://github.
 - **Device Information** - Vendor, part number, firmware bank, PON mode, OLT vendor
 - **System Monitoring** - CPU load, memory usage, ONU uptime
 - **Health Monitoring** - Rolling availability, error tracking, SSH reconnection counting, ONU reboot detection
+- **Restart Button** - Reboot the ONU from Home Assistant (integration only). Your fiber internet drops until the ONU is back up
 - **Two Deployment Options** - Native Home Assistant integration or Docker/MQTT bridge
 
 ## Supported Hardware
