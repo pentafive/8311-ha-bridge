@@ -14,7 +14,7 @@ __all__ = ["DOMAIN"]
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BINARY_SENSOR]
+PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON]
 
 type WAS110ConfigEntry = ConfigEntry[WAS110Coordinator]
 
