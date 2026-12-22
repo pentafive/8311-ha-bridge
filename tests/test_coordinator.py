@@ -190,10 +190,13 @@ class TestRebootDetection:
         detected = data["last_reboot_detected"]
         assert isinstance(detected, datetime)
         assert detected.tzinfo is not None
-        assert before - timedelta(seconds=1) <= detected <= datetime.now(UTC)
+        # when the ONU started, not when the poll noticed
+        booted = timedelta(seconds=120)
+        assert before - booted - timedelta(seconds=1) <= detected
+        assert detected <= datetime.now(UTC) - booted
 
         # the timestamp is remembered on later polls with normal uptime
-        mock_result.stdout = mock_result.stdout.replace("120.0", "180.0")
+        mock_result.stdout = mock_result.stdout.replace("120.0", "122.0")
         data = await coordinator._async_update_data()
         assert data["last_reboot_detected"] == detected
         assert data["onu_reboot_count"] == 1
@@ -232,7 +235,6 @@ class TestRebootDetection:
 
         assert coordinator._reboot_count == 0
         assert data["onu_reboot_count"] == 0
-        assert data["last_reboot_detected"] is None
 
 
 class TestCommandTimeout:
@@ -361,6 +363,27 @@ class TestSSHConnectionLeak:
         assert coordinator._ssh_reconnections == 1
         assert coordinator._was_disconnected is False
 
+    async def test_reconnections_count_successes_only(self, coordinator):
+        def conn():
+            c = MagicMock(is_closed=MagicMock(return_value=False), wait_closed=AsyncMock())
+            c.run = AsyncMock(return_value=MagicMock(stdout="ok"))
+            return c
+
+        first, second = conn(), conn()
+        with patch("asyncssh.connect", AsyncMock(side_effect=[first])):
+            await coordinator._async_run_command("x")
+        assert coordinator._ssh_reconnections == 0  # the first one is no reconnection
+
+        first.is_closed.return_value = True  # closed cleanly, as a reboot does
+        with patch("asyncssh.connect", AsyncMock(side_effect=OSError("down"))):
+            for _ in range(3):
+                with pytest.raises(UpdateFailed):
+                    await coordinator._async_run_command("x")
+        assert coordinator._ssh_reconnections == 0
+        with patch("asyncssh.connect", AsyncMock(side_effect=[second])):
+            await coordinator._async_run_command("x")
+        assert coordinator._ssh_reconnections == 1
+
 
 class TestPontopAlarms:
     """Test pontop alarm parsing (v2.2.0)."""
@@ -415,12 +438,10 @@ class TestGEMCounters:
         assert result["gem_upstream_bytes"] == 197576903450  # 22176 + 0 + 197576881274
         assert result["gem_key_errors"] == 0
 
-    def test_empty_gem_output(self, coordinator):
-        """Test parsing with no GEM data."""
-        result = coordinator._parse_gem_counters("")
-        assert result["gem_downstream_bytes"] == 0
-        assert result["gem_upstream_bytes"] == 0
-        assert result["gem_key_errors"] == 0
+    def test_nothing_listed_is_not_zero_traffic(self, coordinator):
+        """A zero would look like a counter reset and be counted again."""
+        assert coordinator._parse_gem_counters("") == {}
+        assert coordinator._parse_gem_counters("Page: GEM/XGEM Port Counters") == {}
 
     def test_gem_key_errors(self, coordinator):
         """Test key errors are summed across ports."""

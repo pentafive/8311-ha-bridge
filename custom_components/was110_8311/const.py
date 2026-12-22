@@ -22,6 +22,7 @@ ATTR_TIME_IN_STATE: Final = "time_in_state_seconds"
 ATTR_TIME_IN_STATE_FORMATTED: Final = "time_in_state_formatted"
 ATTR_CONSECUTIVE_ERRORS: Final = "consecutive_errors"
 ATTR_ALARM_TYPES: Final = "alarm_types"
+ATTR_OUT_OF_RANGE: Final = "out_of_range"
 
 # ISP detection from GPON serial prefix
 # Reference: https://pon.wiki and https://hack-gpon.org/vendor/

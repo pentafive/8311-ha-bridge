@@ -16,6 +16,8 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PORT, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
@@ -45,6 +47,59 @@ REBOOT_COMMAND = (
     "test -x /sbin/reboot && "
     "{ ( sleep 2 && /sbin/reboot ) >/dev/null 2>&1 </dev/null & }"
 )
+
+# Everything a poll reads, as (section, command). Each runs in its own subshell,
+# so one that fails or is missing leaves its section empty and nothing else.
+# That matters for /lib/8311.sh too: sourcing a missing file ends the shell.
+READINGS = (
+    ("EEPROM50", "cat /sys/class/pon_mbox/pon_mbox0/device/eeprom50 | base64"),
+    ("EEPROM51", "cat /sys/class/pon_mbox/pon_mbox0/device/eeprom51 | base64"),
+    # the uptime on either side dates the state timer, to find link drops
+    ("PON_STATUS", "cat /proc/uptime; pon psg; cat /proc/uptime"),
+    ("SYSTEM_INFO", "cat /proc/uptime; free | grep Mem"),
+    ("CPU_TEMPS", "cat /sys/class/thermal/thermal_zone*/temp"),
+    ("ETH_SPEED", "cat /sys/class/net/eth0_0/speed"),
+    ("FW_BANK", ". /lib/8311.sh && active_fwbank"),
+    ("FW_VERSION", "cat /etc/8311_version"),
+    # written by the firmware at boot; looking it up again would mount the bank
+    ("FW_VERSION_STANDBY", "cat /tmp/8311-alt-firmware"),
+    # PON mode is at gpon.ponip.pon_mode (not gpon.onu.pon_mode)
+    ("PON_MODE", "uci get gpon.ponip.pon_mode"),
+    ("GPON_SERIAL", "uci get gpon.ploam.nSerial"),
+    ("MODULE_TYPE", ". /lib/8311.sh && get_8311_module_type"),
+    ("VENDOR_ID", ". /lib/8311.sh && get_8311_vendor_id"),
+    ("GTC_COUNTERS", "pon gtc_counters_get"),
+    ("PONTOP_ALARMS", "pontop -b -g w"),
+    ("GEM_COUNTERS", "pontop -b -g 'GEM/XGEM Port Counters'"),
+    ("OLT_VENDOR", "omci_pipe.sh meadg 131 0 1"),
+    ("CPU_LOAD", "cat /proc/loadavg"),
+)
+POLL_COMMAND = (
+    "; ".join(
+        f"echo; echo '---{section}---'; ( {command} ) 2>/dev/null"
+        for section, command in READINGS
+    )
+    + "; echo; echo '---END---'"
+)
+
+# SFF-8472 diagnostics: name, offset of the four limits, offset of the reading,
+# and the byte and bits (high, low) of its flags, counted from the alarm flags
+OPTICAL_CHECKS = (
+    ("Temperature", 0, 96, 0, 7, 6),
+    ("Voltage", 8, 98, 0, 5, 4),
+    ("TX bias", 16, 100, 0, 3, 2),
+    ("TX power", 24, 102, 0, 1, 0),
+    ("RX power", 32, 104, 1, 7, 6),
+)
+# Allowed drift per second elapsed. The state timer was measured about 0.1 % slow
+# against the uptime, and the uptime in step with Home Assistant.
+STATE_TIMER_DRIFT = 0.002
+UPTIME_DRIFT = 0.0005
+# An optical reading must be past a warning limit for this many polls in a row to
+# turn the warning on, and inside it for as many to turn it off. A module that
+# sits right at a limit would otherwise flip all day.
+OPTICAL_POLLS = 3
+PON_OPERATIONAL = (50, 51, 52)  # the O5.x states
 
 # A press must act now or not at all. If a poll is stuck on a sick ONU, the
 # press gives up rather than reboot an ONU that has recovered in the meantime.
@@ -89,6 +144,14 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._previous_uptime: int | None = None
         self._reboot_count: int = 0
         self._last_reboot_detected: datetime | None = None
+        self._previous_uptime_at: float | None = None
+        self._link_drops: int = 0
+        self._link_up_since: int | None = None
+        self._link_checked_at: int = 0
+        self._link_seen_down: bool = False
+        self._link_lods: int | None = None
+        self._optical_polls: dict[str, tuple[bool, int]] = {}
+        self._optical_active: set[str] = set()
 
         scan_interval = entry.options.get(
             CONF_SCAN_INTERVAL,
@@ -143,9 +206,8 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._closed:
             raise UpdateFailed(f"The connection to {self.host} has been shut down")
         if self._connection is None or self._connection.is_closed():
-            if self._was_disconnected:
-                self._ssh_reconnections += 1
-                _LOGGER.debug("SSH reconnection #%d", self._ssh_reconnections)
+            # lost through an error, or closed cleanly by the other side
+            reconnecting = self._was_disconnected or self._connection is not None
             connection = await self._async_connect()
             if self._closed:
                 # unloaded while connecting: nobody is left to close it later
@@ -153,6 +215,9 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
                 raise UpdateFailed(f"The connection to {self.host} has been shut down")
             self._connection = connection
             self._was_disconnected = False
+            if reconnecting:
+                self._ssh_reconnections += 1
+                _LOGGER.debug("SSH reconnection #%d", self._ssh_reconnections)
         return self._connection
 
     def _drop_connection(self) -> None:
@@ -200,51 +265,14 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Fetch data from the ONU."""
         data: dict[str, Any] = {
             "ssh_connected": False,
-            "pon_link": False,
         }
 
         try:
-            # Combined command to minimize SSH sessions
-            # Note: active_fwbank requires sourcing /lib/8311.sh first
-            # PON mode is at gpon.ponip.pon_mode (not gpon.onu.pon_mode)
-            combined_cmd = (
-                "echo '---EEPROM50---' && "
-                "cat /sys/class/pon_mbox/pon_mbox0/device/eeprom50 2>/dev/null | base64 && "
-                "echo '---EEPROM51---' && "
-                "cat /sys/class/pon_mbox/pon_mbox0/device/eeprom51 2>/dev/null | base64 && "
-                "echo '---PON_STATUS---' && "
-                "pon psg 2>/dev/null && "
-                "echo '---CPU_TEMPS---' && "
-                "cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null && "
-                "echo '---ETH_SPEED---' && "
-                "cat /sys/class/net/eth0_0/speed 2>/dev/null && "
-                "echo '---FW_BANK---' && "
-                ". /lib/8311.sh 2>/dev/null && active_fwbank 2>/dev/null || echo unknown && "
-                "echo '---PON_MODE---' && "
-                "uci get gpon.ponip.pon_mode 2>/dev/null || echo unknown && "
-                "echo '---GPON_SERIAL---' && "
-                "uci get gpon.ploam.nSerial 2>/dev/null || echo unknown && "
-                "echo '---MODULE_TYPE---' && "
-                ". /lib/8311.sh 2>/dev/null && get_8311_module_type 2>/dev/null || echo unknown && "
-                "echo '---VENDOR_ID---' && "
-                ". /lib/8311.sh 2>/dev/null && get_8311_vendor_id 2>/dev/null || echo unknown && "
-                "echo '---SYSTEM_INFO---' && "
-                "cat /proc/uptime 2>/dev/null && free 2>/dev/null | grep Mem && "
-                "echo '---GTC_COUNTERS---' && "
-                "pon gtc_counters_get 2>/dev/null && "
-                "echo '---PONTOP_ALARMS---' && "
-                "pontop -b -g w 2>/dev/null && "
-                "echo '---GEM_COUNTERS---' && "
-                "pontop -b -g 'GEM/XGEM Port Counters' 2>/dev/null && "
-                "echo '---OLT_VENDOR---' && "
-                "omci_pipe.sh meadg 131 0 1 2>/dev/null && "
-                "echo '---CPU_LOAD---' && "
-                "cat /proc/loadavg 2>/dev/null && "
-                "echo '---END---'"
-            )
-
-            output = await self._async_run_command(combined_cmd)
-            if output is None:
+            output = await self._async_run_command(POLL_COMMAND)
+            sections = self._parse_sections(output) if output else {}
+            # The last line printed is the END marker. Without it the output was
+            # cut short, and a half-read number would be a wrong value.
+            if not sections or not output or not output.rstrip().endswith("---END---"):
                 self._consecutive_errors += 1
                 self._total_errors += 1
                 self._poll_results.append(False)
@@ -257,16 +285,17 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._total_updates += 1
             self._poll_results.append(True)
 
-            # Parse the combined output
-            sections = self._parse_sections(output)
-
             # Parse EEPROM50 (device info)
             if "EEPROM50" in sections:
                 eeprom50_data = self._decode_eeprom(sections["EEPROM50"])
                 if eeprom50_data:
                     device_info = self._parse_eeprom50(eeprom50_data)
+                    # an unprogrammed field reads as blanks: leave it out
+                    device_info = {k: v for k, v in device_info.items() if v}
                     data.update(device_info)
-                    self._device_info = device_info
+                    self._device_info.update(device_info)
+            if "serial_number" not in self._device_info:
+                self._restore_device_info()
 
             # Parse EEPROM51 (optical diagnostics)
             if "EEPROM51" in sections:
@@ -274,6 +303,8 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if eeprom51_data:
                     optical_data = self._parse_eeprom51(eeprom51_data)
                     data.update(optical_data)
+            if "optical_warning" not in data:
+                self._optical_polls.clear()  # no longer polls in a row
 
             # Parse PON status
             if "PON_STATUS" in sections:
@@ -289,6 +320,17 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             if "ETH_SPEED" in sections:
                 with contextlib.suppress(ValueError):
                     data["ethernet_speed"] = int(sections["ETH_SPEED"])
+
+            # Parse firmware versions
+            for section, key in (
+                ("FW_VERSION", "firmware_version"),
+                ("FW_VERSION_STANDBY", "standby_firmware_version"),
+            ):
+                version = self._parse_firmware_version(sections.get(section, ""))
+                if version:
+                    data[key] = version
+            if "firmware_version" in data:
+                self._device_info["firmware_version"] = data["firmware_version"]
 
             # Parse firmware bank
             if "FW_BANK" in sections:
@@ -358,23 +400,8 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
                 load_data = self._parse_cpu_load(sections["CPU_LOAD"])
                 data.update(load_data)
 
-            # ONU reboot detection (uptime rollback)
-            current_uptime = data.get("onu_uptime")
-            if (
-                current_uptime is not None
-                and self._previous_uptime is not None
-                and current_uptime < self._previous_uptime
-            ):
-                self._reboot_count += 1
-                # timestamp sensors need an aware datetime, not an ISO string
-                self._last_reboot_detected = datetime.now(UTC)
-                _LOGGER.warning(
-                    "ONU reboot detected: uptime %s -> %s",
-                    self._previous_uptime,
-                    current_uptime,
-                )
-            if current_uptime is not None:
-                self._previous_uptime = current_uptime
+            rebooted = self._track_reboot(data.get("onu_uptime"))
+            self._track_link_drops(data, rebooted)
 
             # Health monitoring stats
             data["consecutive_errors"] = self._consecutive_errors
@@ -391,11 +418,11 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             ) if self._poll_results else 100.0
             data["onu_reboot_count"] = self._reboot_count
             data["last_reboot_detected"] = self._last_reboot_detected
+            data["pon_link_drops"] = self._link_drops
             return data
 
-        except ConfigEntryAuthFailed:
-            raise
-        except UpdateFailed:
+        except (ConfigEntryAuthFailed, UpdateFailed):
+            self._optical_polls.clear()
             raise
         except Exception as err:
             self._consecutive_errors += 1
@@ -403,16 +430,130 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._poll_results.append(False)
             raise UpdateFailed(f"Error fetching ONU data: {err}") from err
 
+    def _restore_device_info(self) -> None:
+        """Reuse the known device when its serial number could not be read.
+
+        The serial number identifies the device. Without it, one failed reading
+        at startup would move all entities to a second device.
+        """
+        entity_id = er.async_get(self.hass).async_get_entity_id(
+            "sensor", DOMAIN, f"{self.host}_onu_uptime"
+        )
+        entity = entity_id and er.async_get(self.hass).async_get(entity_id)
+        device = (
+            entity
+            and entity.device_id
+            and dr.async_get(self.hass).async_get(entity.device_id)
+        )
+        if not device:
+            return
+        for domain, serial in device.identifiers:
+            if domain == DOMAIN and serial and serial != self.host:
+                known = {
+                    "serial_number": serial,
+                    "vendor": device.manufacturer,
+                    "part_number": device.model,
+                    "hardware_revision": device.hw_version,
+                }
+                for key, value in known.items():
+                    if value:
+                        self._device_info.setdefault(key, value)
+
+    def _track_reboot(self, uptime: int | None) -> bool:
+        """Keep the boot time, and return whether the ONU rebooted since."""
+        if uptime is None:
+            return False
+        now = time.monotonic()
+        previous, previous_at = self._previous_uptime, self._previous_uptime_at
+        self._previous_uptime, self._previous_uptime_at = uptime, now
+
+        rebooted = previous is not None and uptime < previous
+        if previous is not None and previous_at is not None:
+            # After a long gap the new uptime can already exceed the old one, but
+            # it then falls short of where the old boot would be by now
+            gap = now - previous_at
+            rebooted |= previous + gap - uptime > 60 + gap * UPTIME_DRIFT
+
+        # timestamp sensors need an aware datetime, not an ISO string
+        booted = datetime.now(UTC).replace(microsecond=0) - timedelta(seconds=uptime)
+        known = self._last_reboot_detected
+        # A slow poll makes the estimate late, never early. So hold it still
+        # between reboots, and move it only for a clearly earlier one, or when
+        # Home Assistant's own clock was corrected.
+        if (
+            rebooted
+            or known is None
+            or booted < known - timedelta(seconds=5)
+            or booted > known + timedelta(minutes=5)
+        ):
+            self._last_reboot_detected = booted
+        if rebooted:
+            self._reboot_count += 1
+            _LOGGER.warning(
+                "ONU reboot detected: uptime %s -> %s", previous, uptime
+            )
+        return rebooted
+
+    def _track_link_drops(self, data: dict[str, Any], rebooted: bool) -> None:
+        """Count fiber link drops, including ones that began and ended between polls.
+
+        The ONU says how long the link has been in its current state. Taken from
+        its uptime, that gives the moment the link came up, which only moves when
+        the link went down and came back. Both clocks are the ONU's own, so the
+        time a poll takes does not matter. A reboot starts the count's baseline
+        again: it is reported by the reboot sensors.
+        """
+        if rebooted:
+            self._link_up_since = None
+            self._link_seen_down = False
+        if "pon_link" not in data:
+            return
+        if not data["pon_link"]:
+            self._link_seen_down = self._link_up_since is not None
+            return
+        uptime = data.get("pon_status_uptime")
+        in_state = data.get("pon_time_in_state")
+        if uptime is None or in_state is None:
+            return
+        if uptime < self._link_checked_at:
+            self._link_up_since = None  # a reboot that the uptime reading missed
+
+        lods, previous_lods = data.get("gtc_lods_events"), self._link_lods
+        up_since = uptime - in_state
+        if self._link_up_since is not None:
+            tolerance = 5 + (uptime - self._link_checked_at) * STATE_TIMER_DRIFT
+            came_up_again = up_since - self._link_up_since > tolerance
+            # Moving between the O5.x states also restarts the timer. It was a
+            # drop if the link came from another state, or lost sync meanwhile.
+            was_down = data.get("pon_previous_state_code") not in PON_OPERATIONAL or (
+                lods is not None and previous_lods is not None and lods > previous_lods
+            )
+            if self._link_seen_down or (came_up_again and was_down):
+                self._link_drops += 1
+                _LOGGER.info("PON link drop detected on %s", self.host)
+        self._link_seen_down = False
+        self._link_up_since = up_since
+        self._link_checked_at = uptime
+        # moved together with the start time, so each loss is judged only once
+        self._link_lods = lods
+
     def _parse_sections(self, output: str) -> dict[str, str]:
         """Parse the combined command output into sections."""
         sections: dict[str, str] = {}
         current_section = None
         current_content: list[str] = []
+        markers = {f"---{name}---" for name, _ in READINGS} | {"---END---"}
+
+        def store() -> None:
+            # a reading that failed printed nothing: leave it out altogether
+            content = "\n".join(current_content).strip()
+            if current_section and content:
+                sections[current_section] = content
 
         for line in output.split("\n"):
-            if line.startswith("---") and line.endswith("---"):
-                if current_section and current_content:
-                    sections[current_section] = "\n".join(current_content)
+            # only our own markers: a tool may print a line of dashes itself
+            if line in markers:
+                store()
                 section_name = line.strip("-")
                 if section_name != "END":
                     current_section = section_name
@@ -422,9 +563,7 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             elif current_section:
                 current_content.append(line)
 
-        if current_section and current_content:
-            sections[current_section] = "\n".join(current_content)
-
+        store()
         return sections
 
     def _decode_eeprom(self, base64_data: str) -> bytes | None:
@@ -475,7 +614,7 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         try:
             # Optic Temperature (Bytes 96-97)
             data["optic_temperature"] = round(
-                raw_bytes[96] + (raw_bytes[97] / 256.0), 2
+                int.from_bytes(raw_bytes[96:98], "big", signed=True) / 256.0, 2
             )
 
             # Voltage (Bytes 98-99)
@@ -503,7 +642,75 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         except Exception as err:
             _LOGGER.debug("Error parsing EEPROM51: %s", err)
 
+        warnings = self._check_optical_limits(raw_bytes)
+        if warnings is not None:
+            data["optical_warning"] = bool(warnings)
+            data["optical_warnings"] = warnings
         return data
+
+    def _check_optical_limits(self, raw: bytes) -> list[str] | None:
+        """Compare the readings with the limits stored in the module itself.
+
+        Returns the readings that are out of range, or None if the module does
+        not hold usable limits. The module's own flags are used as well.
+        """
+        if len(raw) < 118:
+            return None
+
+        def word(offset: int) -> int:
+            # temperature is the only signed value
+            signed = offset in (0, 2, 4, 6, 96)
+            return int.from_bytes(raw[offset : offset + 2], "big", signed=signed)
+
+        usable = {}
+        for name, offset, *_ in OPTICAL_CHECKS:
+            high_alarm, low_alarm, high_warn, low_warn = (
+                word(offset + step) for step in (0, 2, 4, 6)
+            )
+            # all zeros, all ones or 0 to 65535 means "not filled in"
+            if (
+                low_alarm <= low_warn < high_warn <= high_alarm
+                and high_alarm - low_alarm < 0xFFFF
+            ):
+                usable[name] = (high_alarm, low_alarm, high_warn, low_warn)
+        if not usable:
+            return None
+
+        problems: list[str] = []
+        for name, _, reading, flag, high_bit, low_bit in OPTICAL_CHECKS:
+            value = word(reading)
+            for side, bit, other in (("high", high_bit, low_bit), ("low", low_bit, high_bit)):
+
+                def flagged(byte: int, bit: int = bit, other: int = other) -> bool:
+                    # high and low at once cannot be true: flags not implemented
+                    return bool(byte >> bit & 1) and not byte >> other & 1
+
+                alarm = flagged(raw[112 + flag])
+                warn = flagged(raw[116 + flag])
+                if name in usable:
+                    high_alarm, low_alarm, high_warn, low_warn = usable[name]
+                    if side == "high":
+                        alarm |= value > high_alarm
+                        warn |= value > high_warn
+                    else:
+                        alarm |= value < low_alarm
+                        warn |= value < low_warn
+                key = f"{name} {side}"
+                if self._optical_problem(key, alarm=alarm, warn=warn):
+                    problems.append(f"{key} alarm" if alarm else key)
+        return problems
+
+    def _optical_problem(self, key: str, *, alarm: bool, warn: bool) -> bool:
+        """Return whether to report this one, steadying readings at a limit."""
+        bad = alarm or warn
+        was_bad, polls = self._optical_polls.get(key, (bad, 0))
+        polls = polls + 1 if bad == was_bad else 1
+        self._optical_polls[key] = (bad, polls)
+        if alarm or (bad and polls >= OPTICAL_POLLS):
+            self._optical_active.add(key)
+        elif not bad and polls >= OPTICAL_POLLS:
+            self._optical_active.discard(key)
+        return key in self._optical_active
 
     def _parse_pon_status(self, output: str) -> dict[str, Any]:
         """Parse PON status output.
@@ -511,6 +718,16 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         Output format: errorcode=0 current=51 previous=40 time_curr=297761
         """
         data: dict[str, Any] = {}
+
+        # Uptime lines ("1258.68 1130.28") stand before and after the status. If
+        # they are far apart the ONU stalled, and the timer cannot be dated.
+        uptimes = []
+        for line in output.splitlines():
+            if "=" not in line:
+                with contextlib.suppress(ValueError, IndexError):
+                    uptimes.append(float(line.split()[0]))
+        if len(uptimes) == 2 and uptimes[1] - uptimes[0] <= 2:
+            data["pon_status_uptime"] = int(uptimes[1])
 
         # Parse space-separated key=value pairs
         for part in output.split():
@@ -527,10 +744,11 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
                             state_code, f"Unknown ({state_code})"
                         )
                         # O5.x states are operational
-                        data["pon_link"] = state_code in [50, 51, 52]
+                        data["pon_link"] = state_code in PON_OPERATIONAL
                 elif key == "previous":
                     with contextlib.suppress(ValueError):
                         prev_code = int(value)
+                        data["pon_previous_state_code"] = prev_code
                         data["pon_previous_state"] = PON_STATES.get(
                             prev_code, f"Unknown ({prev_code})"
                         )
@@ -539,6 +757,16 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
                         data["pon_time_in_state"] = int(value)
 
         return data
+
+    @staticmethod
+    def _parse_firmware_version(output: str) -> str | None:
+        """Return FW_VERSION from the firmware's KEY=value version file."""
+        for line in output.splitlines():
+            key, _, value = line.partition("=")
+            value = value.strip()
+            if key.strip() == "FW_VERSION" and value and value != "unknown":
+                return value
+        return None
 
     def _parse_system_info(self, output: str) -> dict[str, Any]:
         """Parse system uptime and memory info."""
@@ -553,8 +781,9 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
                     data["onu_uptime"] = int(float(uptime_parts[0]))
 
         # Second line is memory: "Mem: total used free shared buff/cache available"
-        if len(lines) > 1:
-            mem_parts = lines[1].split()
+        memory = [line for line in lines if line.startswith("Mem")]
+        if memory:
+            mem_parts = memory[0].split()
             if len(mem_parts) >= 4:
                 with contextlib.suppress(ValueError):
                     data["memory_total"] = int(mem_parts[1])
@@ -628,6 +857,7 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
                 not line
                 or line.startswith("Page:")
                 or line.startswith("Alarm type")
+                or not line.strip("-=+| ")  # a ruled line
             ):
                 continue
             # Any remaining non-empty line is an active alarm
@@ -656,6 +886,7 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         total_us_bytes = 0
         total_ds_bytes = 0
         total_key_errors = 0
+        rows = 0
         lines = output.strip().split("\n")
 
         for line in lines:
@@ -667,12 +898,22 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             ):
                 continue
             parts = line.split()
+            if parts[0].isdigit() and len(parts) < 7:
+                return data  # cut short: a total without this port is wrong
             if len(parts) >= 7:
-                with contextlib.suppress(ValueError):
-                    total_us_bytes += int(parts[3])
-                    total_ds_bytes += int(parts[5])
-                    total_key_errors += int(parts[6])
+                try:
+                    upstream, downstream, key_errors = (
+                        int(parts[index]) for index in (3, 5, 6)
+                    )
+                except ValueError:
+                    return data  # a total without this port would look like a reset
+                rows += 1
+                total_us_bytes += upstream
+                total_ds_bytes += downstream
+                total_key_errors += key_errors
 
+        if not rows:
+            return data  # none listed is not the same as no traffic
         data["gem_upstream_bytes"] = total_us_bytes
         data["gem_downstream_bytes"] = total_ds_bytes
         data["gem_key_errors"] = total_key_errors

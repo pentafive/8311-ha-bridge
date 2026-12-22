@@ -16,6 +16,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import (
     ATTR_ALARM_TYPES,
     ATTR_CONSECUTIVE_ERRORS,
+    ATTR_OUT_OF_RANGE,
     ATTR_STATE_CODE,
     ATTR_STATE_NAME,
     ATTR_TIME_IN_STATE,
@@ -44,6 +45,13 @@ BINARY_SENSOR_DESCRIPTIONS: tuple[BinarySensorEntityDescription, ...] = (
         name="PON Alarms",
         device_class=BinarySensorDeviceClass.PROBLEM,
         icon="mdi:alert-octagon",
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    BinarySensorEntityDescription(
+        key="optical_warning",
+        name="Optical Warning",
+        device_class=BinarySensorDeviceClass.PROBLEM,
+        icon="mdi:laser-pointer",
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
 )
@@ -89,7 +97,7 @@ class WAS110BinarySensor(CoordinatorEntity[WAS110Coordinator], BinarySensorEntit
             name=f"8311 ONU ({serial})",
             manufacturer=device_info.get("vendor", MANUFACTURER),
             model=device_info.get("part_number", MODEL),
-            sw_version=device_info.get("firmware_bank"),
+            sw_version=device_info.get("firmware_version"),
             hw_version=device_info.get("hardware_revision"),
         )
 
@@ -101,12 +109,12 @@ class WAS110BinarySensor(CoordinatorEntity[WAS110Coordinator], BinarySensorEntit
         return self.coordinator.data.get(self.entity_description.key)
 
     @property
-    def extra_state_attributes(self) -> dict[str, str | int | None]:
+    def extra_state_attributes(self) -> dict[str, str | int | list[str] | None]:
         """Return additional state attributes."""
         if self.coordinator.data is None:
             return {}
 
-        attrs: dict[str, str | int | None] = {}
+        attrs: dict[str, str | int | list[str] | None] = {}
 
         if self.entity_description.key == "pon_link":
             attrs[ATTR_STATE_CODE] = self.coordinator.data.get("pon_state_code")
@@ -127,6 +135,11 @@ class WAS110BinarySensor(CoordinatorEntity[WAS110Coordinator], BinarySensorEntit
             alarm_types = self.coordinator.data.get("pon_alarm_types")
             if alarm_types:
                 attrs[ATTR_ALARM_TYPES] = alarm_types
+
+        if self.entity_description.key == "optical_warning":
+            warnings = self.coordinator.data.get("optical_warnings")
+            if warnings is not None:
+                attrs[ATTR_OUT_OF_RANGE] = warnings
 
         return attrs
 

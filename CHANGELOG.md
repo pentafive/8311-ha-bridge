@@ -5,17 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.3.0] - 2026-12-22
 
 ### Added
-- **Restart button** - A `Restart` button on the ONU device reboots the ONU over the integration's existing SSH session. It is **disabled by default**, because a press takes the fiber connection down for about two minutes; enable it from the device page. It runs `/sbin/reboot` on the ONU. If the ONU cannot be reached, is busy for more than 15 seconds, or does not confirm the command, the press shows an error. Further presses are refused for 2 minutes, so a double press cannot reboot it twice. The button stays available when polls fail, since that is when a restart is most useful. The ONU Reboot Count sensor goes up when a later poll sees a lower uptime. Contributed by [@mwolter805](https://github.com/mwolter805) in [#6](https://github.com/pentafive/8311-ha-bridge/pull/6).
+- **Restart button** - A `Restart` button on the ONU device reboots the ONU over the integration's existing SSH session. It is **disabled by default**, because a press takes the fiber connection down for about two minutes; enable it from the device page. It runs `/sbin/reboot` on the ONU. If the ONU cannot be reached, is busy for more than 15 seconds, or does not confirm the command, the press shows an error. Further presses are refused for 2 minutes, so a double press cannot reboot it twice. The button stays available when polls fail, since that is when a restart is most useful. The ONU Reboot Count sensor goes up once polling recovers. Contributed by [@mwolter805](https://github.com/mwolter805) in [#6](https://github.com/pentafive/8311-ha-bridge/pull/6).
+- **PON Link Drops** - Counts how often the fiber link went down and came back, including drops that begin and end between two polls. ONU reboots are not counted.
+- **Optical Warning** - Turns on when temperature, voltage, TX bias, TX power or RX power is outside the limits stored in the module. A reading just past a limit has to last for three polls to turn it on, and be back for three to turn it off. The `out_of_range` attribute says which.
+- **Firmware Version** and **Standby Firmware Version** - The 8311 firmware in each bank. The running version also appears on the device page.
 
 ### Changed
+- **Last Reboot Detected** now shows when the ONU started, and has a value from the first poll. Before, it showed when a poll noticed the reboot and stayed unknown until one happened. The time is an estimate and can move by a few seconds, so trigger automations on ONU Reboot Count instead.
+- Each reading on the ONU now runs on its own. If one fails, its sensors show unknown and the rest keep working. Before, it could fail the whole poll or put a value in the wrong place. A reading that hangs still ends the poll after 30 seconds.
+- PON Link shows unknown, not disconnected, when its state cannot be read.
 - Commands to the ONU now run one at a time, so a button press during a poll cannot open a second SSH session.
 
 ### Fixed
+- A reboot was missed if the ONU had been unreachable for longer than its previous uptime.
+- SSH Reconnections counted failed attempts and missed sessions the ONU closed normally.
+- Fiber traffic dropped to zero when the ONU listed no ports, which could count the same traffic twice in long-term statistics.
 - Unloading or reloading the integration while it was connecting could leave an SSH session open on the ONU.
 - A connection that timed out showed an error with no reason.
+- Optic Temperature was wrong below 0 °C.
+- If the ONU's serial number could not be read at startup, all entities moved to a second device.
+
+### Not changed
+- The Docker bridge has none of the new sensors or the button.
 
 ## [2.2.1] - 2026-12-19
 

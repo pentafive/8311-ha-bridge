@@ -67,7 +67,7 @@ class WAS110RestartButton(CoordinatorEntity[WAS110Coordinator], ButtonEntity):
             name=f"8311 ONU ({serial})",
             manufacturer=device_info.get("vendor", MANUFACTURER),
             model=device_info.get("part_number", MODEL),
-            sw_version=device_info.get("firmware_bank"),
+            sw_version=device_info.get("firmware_version"),
             hw_version=device_info.get("hardware_revision"),
         )
 

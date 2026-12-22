@@ -147,6 +147,16 @@ Understanding what each sensor means and what to look for when monitoring your X
 
 ---
 
+### Optical Warning
+
+**What it measures:** Whether temperature, voltage, TX bias, TX power or RX power is outside the limits the module's maker stored in it, or the module has raised a warning itself. The `out_of_range` attribute lists which, for example "RX power low". "alarm" marks the outer limit.
+
+A reading just past a warning limit has to last for three polls to turn it on, and be back inside for three to turn it off, so a module that sits right at a limit does not flip back and forth. Past the outer limit it turns on at once.
+
+If the module holds no limits, the sensor is "unknown". These are the module's limits, not your ISP's: a weak signal can cause trouble before this turns on.
+
+---
+
 ## System Metrics
 
 ### Memory Usage
@@ -173,6 +183,8 @@ Understanding what each sensor means and what to look for when monitoring your X
 - Low uptime with no user reboot = unexpected reset
 - Track correlation between resets and error events
 - Frequent resets may indicate power issues or thermal problems
+
+**Last Reboot Detected** shows when the ONU last started, worked out from this value. It is an estimate and can move by a few seconds, so use the reboot count to trigger automations. **ONU Reboot Count** counts the restarts seen since the integration was loaded.
 
 ### Ethernet Speed
 
@@ -239,6 +251,16 @@ Shows the state before the current one. Useful for diagnosing:
 How long the ONU has been in the current state (seconds).
 - Long time in O5.1 = stable connection
 - Short times with state changes = unstable link
+
+---
+
+### PON Link Drops
+
+**What it measures:** How often the fiber link went down and came back since the integration was loaded. Drops shorter than the scan interval are counted too, because the ONU reports how long the link has been up. If the link drops several times between two polls, that counts as one. ONU reboots are not counted.
+
+**What to look for:**
+- 0 is normal
+- A slowly rising count points to a dirty connector, a bent fiber or work on the ISP's side
 
 ---
 
@@ -334,6 +356,10 @@ Operating mode of the PON network:
 - **XGS-PON**: 10G symmetric (most common for new deployments)
 - **XG-PON**: 10G down / 2.5G up
 - **GPON**: 2.5G down / 1.25G up (older networks)
+
+### Firmware Version
+
+The 8311 firmware version running now. **Standby Firmware Version** is the one in the other bank, as found by the firmware when it started.
 
 ### Firmware Bank
 

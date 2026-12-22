@@ -138,6 +138,18 @@ SENSOR_DESCRIPTIONS: tuple[SensorEntityDescription, ...] = (
         icon="mdi:memory",
         entity_category=None,
     ),
+    SensorEntityDescription(
+        key="firmware_version",
+        name="Firmware Version",
+        icon="mdi:package-variant-closed",
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    SensorEntityDescription(
+        key="standby_firmware_version",
+        name="Standby Firmware Version",
+        icon="mdi:package-variant",
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
     # New sensors - ISP and system info
     SensorEntityDescription(
         key="isp",
@@ -209,6 +221,13 @@ SENSOR_DESCRIPTIONS: tuple[SensorEntityDescription, ...] = (
         device_class=SensorDeviceClass.DURATION,
         state_class=SensorStateClass.MEASUREMENT,
         icon="mdi:timer",
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    SensorEntityDescription(
+        key="pon_link_drops",
+        name="PON Link Drops",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        icon="mdi:connection",
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
     # GTC error counters (diagnostic)
@@ -389,7 +408,7 @@ class WAS110Sensor(CoordinatorEntity[WAS110Coordinator], SensorEntity):
             name=f"8311 ONU ({serial})",
             manufacturer=device_info.get("vendor", MANUFACTURER),
             model=device_info.get("part_number", MODEL),
-            sw_version=device_info.get("firmware_bank"),
+            sw_version=device_info.get("firmware_version"),
             hw_version=device_info.get("hardware_revision"),
         )
 

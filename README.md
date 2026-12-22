@@ -77,14 +77,15 @@ See [Alternative Deployments](https://github.com/pentafive/8311-ha-bridge/wiki/A
 
 | Category | Sensors |
 |----------|---------|
-| **Optical** | RX Power (dBm/mW), TX Power (dBm/mW), Voltage, TX Bias Current |
+| **Optical** | RX Power (dBm/mW), TX Power (dBm/mW), Voltage, TX Bias Current, Optical Warning |
 | **Temperature** | Optic Temperature, CPU0 Temperature, CPU1 Temperature |
-| **Network** | PON Link Status, SSH Connection, PON Alarms (LOS/LODS/LOF), Ethernet Speed, PON State |
+| **Network** | PON Link Status, SSH Connection, PON Alarms (LOS/LODS/LOF), Ethernet Speed, PON State, PON Link Drops |
 | **Fiber Traffic** | GEM Downstream (bytes), GEM Upstream (bytes), GEM Key Errors |
-| **Device Info** | Vendor, Part Number, Hardware Revision, PON Mode, Firmware Bank, ISP, Module Type, OLT Vendor |
+| **Device Info** | Vendor, Part Number, Hardware Revision, PON Mode, Firmware Bank, Firmware Version, Standby Firmware Version, ISP, Module Type, OLT Vendor |
 | **System** | ONU Uptime, Memory Usage, Memory Used, CPU Load (1m/5m/15m) |
 | **Diagnostics** | GPON Serial, PON Vendor ID, GTC BIP Errors, GTC FEC Corrected/Uncorrected, LODS Events |
 | **Health Monitoring** | Consecutive Errors, SSH Reconnections, Error Rate, Total Updates, Availability %, ONU Reboot Count, Last Reboot Detected |
+| **Controls** | Restart (disabled by default) |
 
 ## Configuration
 
@@ -149,6 +150,7 @@ See [CHANGELOG.md](CHANGELOG.md) for full release history.
 
 | Version | Type | Description |
 |---------|------|-------------|
+| 2.3.0 | Integration | Restart button, fiber link drop counter, optical warnings, firmware versions, one failed reading no longer spoils a poll |
 | 2.2.1 | Integration | Configure dialog fix, last-reboot timestamp fix, 30 s command timeout, Marketplace metadata |
 | 2.2.0 | Integration | SSH leak complete fix, PON alarms, GEM traffic, OLT vendor, CPU load |
 | 2.1.0 | Both | Health monitoring sensors, SSH leak fix, MQTT LWT |

@@ -64,7 +64,19 @@ After updating to v2.0.0:
 
 **Cause:** Fixed in v2.2.1. Earlier versions stored the time in a form Home Assistant rejects, with `ValueError: Invalid datetime` in the log on every poll.
 
-**Solution:** Update to v2.2.1 or later.
+**Solution:** Update to v2.2.1 or later. From v2.3.0 it is filled in from the first poll, because it shows when the ONU last started.
+
+### One sensor shows "unknown" while the others work
+
+**Cause:** That one reading failed on the ONU, or your firmware does not offer it. From v2.3.0 each reading runs on its own, so the others carry on.
+
+**Solution:** Nothing, if the sensor recovers. If it never has a value, please open an issue with your module and firmware version.
+
+### Restart is missing or grayed out
+
+**Cause:** The Restart button is disabled by default, because pressing it takes the internet down for about two minutes.
+
+**Solution:** Open the ONU's device page, select the disabled **Restart** entity and enable it. The integration reloads within about 30 seconds.
 
 ### Re-authentication required
 
@@ -223,9 +235,9 @@ grep "was110-alias" /var/log/messages | tail -10
 
 **Symptoms:** Only main sensors visible, not health/diagnostic sensors
 
-**Cause:** Home Assistant lists diagnostic entities in their own **Diagnostic** section of the device page, below the main sensors. They are enabled. Only GPON Serial is disabled by default.
+**Cause:** Home Assistant lists diagnostic entities in their own **Diagnostic** section of the device page, below the main sensors. They are enabled. Only GPON Serial and the Restart button are disabled by default.
 
-**Solution:** Scroll to the Diagnostic section of the device page. To see GPON Serial, choose "Show disabled entities" (or the entity filter) and enable it.
+**Solution:** Scroll to the Diagnostic section of the device page. To see GPON Serial, choose "Show disabled entities" (or the entity filter) and enable it. Restart is listed under **Configuration** instead.
 
 ---
 
