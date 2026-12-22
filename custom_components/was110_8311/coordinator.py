@@ -6,6 +6,7 @@ import base64
 import contextlib
 import logging
 import math
+import time
 from collections import deque
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -36,12 +37,23 @@ COMMAND_TIMEOUT = 30
 # Reboot in a detached background shell, as the 8311 firmware's own upgrade
 # script does, so the SSH command returns before the ONU goes down. The
 # redirects release the SSH channel; the delay lets the reply get back.
-# The `command -v` check runs first, so a missing reboot fails the command
-# instead of failing silently in the background.
+# The path is fixed on purpose: it is where the 8311 firmware has it, and
+# nothing is looked up. The `test` runs first, so a missing file fails the
+# command instead of failing silently in the background.
+# Never run this string in a local shell, tests included: it reboots the host.
 REBOOT_COMMAND = (
-    "command -v reboot >/dev/null && "
-    "{ ( sleep 2; reboot ) >/dev/null 2>&1 </dev/null & }"
+    "test -x /sbin/reboot && "
+    "{ ( sleep 2 && /sbin/reboot ) >/dev/null 2>&1 </dev/null & }"
 )
+
+# A press must act now or not at all. If a poll is stuck on a sick ONU, the
+# press gives up rather than reboot an ONU that has recovered in the meantime.
+REBOOT_WAIT_TIMEOUT = 15
+# After a reboot is sent, or may have been, further presses are refused. An ONU
+# takes about 70 s to come back, and a second press would reboot it again.
+REBOOT_COOLDOWN = 120
+# Kept outside the coordinator, which a reload of the integration replaces
+REBOOT_BLOCKS_KEY = f"{DOMAIN}_reboot_blocked_until"
 
 
 def _shorten(command: str, limit: int = 80) -> str:
@@ -61,6 +73,10 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.password = entry.data.get(CONF_PASSWORD, "")
         self.port = entry.data.get(CONF_PORT, DEFAULT_PORT)
         self._connection: asyncssh.SSHClientConnection | None = None
+        # Polls and button presses share one session. Without this, two callers
+        # that both find it closed would each open one and leave one behind.
+        self._command_lock = asyncio.Lock()
+        self._closed = False
         self._device_info: dict[str, Any] = {}
         self._consecutive_errors = 0
 
@@ -109,48 +125,76 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
                 f"Authentication failed for {self.username}@{self.host}"
             ) from err
         except (OSError, asyncssh.Error) as err:
-            raise UpdateFailed(f"Unable to connect to {self.host}: {err}") from err
+            # some errors, a TimeoutError among them, have no text of their own
+            reason = "timed out" if isinstance(err, TimeoutError) else str(err)
+            reason = reason or type(err).__name__
+            raise UpdateFailed(f"Unable to connect to {self.host}: {reason}") from err
 
     async def _close_connection(self) -> None:
         """Close the SSH connection gracefully."""
-        if self._connection and not self._connection.is_closed():
-            self._connection.close()
+        connection, self._connection = self._connection, None
+        if connection and not connection.is_closed():
+            connection.close()
             with contextlib.suppress(Exception):
-                await asyncio.wait_for(self._connection.wait_closed(), timeout=5)
-        self._connection = None
+                await asyncio.wait_for(connection.wait_closed(), timeout=5)
+
+    async def _async_ensure_connected(self) -> asyncssh.SSHClientConnection:
+        """Return the shared session, opening it if needed. Needs the lock."""
+        if self._closed:
+            raise UpdateFailed(f"The connection to {self.host} has been shut down")
+        if self._connection is None or self._connection.is_closed():
+            if self._was_disconnected:
+                self._ssh_reconnections += 1
+                _LOGGER.debug("SSH reconnection #%d", self._ssh_reconnections)
+            connection = await self._async_connect()
+            if self._closed:
+                # unloaded while connecting: nobody is left to close it later
+                connection.close()
+                raise UpdateFailed(f"The connection to {self.host} has been shut down")
+            self._connection = connection
+            self._was_disconnected = False
+        return self._connection
+
+    def _drop_connection(self) -> None:
+        """Drop the session at once, for a command cancelled part-way.
+
+        The ONU may still be running it, so the session is not reused.
+        """
+        connection, self._connection = self._connection, None
+        self._was_disconnected = True
+        if connection:
+            connection.close()
 
     async def _async_run_command(self, command: str) -> str | None:
-        """Run a command on the ONU."""
-        try:
-            if self._connection is None or self._connection.is_closed():
-                if self._was_disconnected:
-                    self._ssh_reconnections += 1
-                    _LOGGER.debug("SSH reconnection #%d", self._ssh_reconnections)
-                self._connection = await self._async_connect()
-                self._was_disconnected = False
-
-            result = await asyncio.wait_for(
-                self._connection.run(command, check=True),
-                timeout=COMMAND_TIMEOUT,
-            )
-            return result.stdout.strip()
-        except TimeoutError:
-            _LOGGER.warning(
-                "Command timed out after %ss: %s",
-                COMMAND_TIMEOUT,
-                _shorten(command),
-            )
-            self._was_disconnected = True
-            await self._close_connection()
-            return None
-        except asyncssh.ProcessError as err:
-            _LOGGER.warning("Command failed: %s - %s", _shorten(command), err)
-            return None
-        except (OSError, asyncssh.Error) as err:
-            _LOGGER.warning("SSH error: %s", err)
-            self._was_disconnected = True
-            await self._close_connection()
-            return None
+        """Run a command on the ONU, one at a time."""
+        async with self._command_lock:
+            connection = await self._async_ensure_connected()
+            try:
+                result = await asyncio.wait_for(
+                    connection.run(command, check=True),
+                    timeout=COMMAND_TIMEOUT,
+                )
+                return result.stdout.strip()
+            except asyncio.CancelledError:
+                self._drop_connection()
+                raise
+            except TimeoutError:
+                _LOGGER.warning(
+                    "Command timed out after %ss: %s",
+                    COMMAND_TIMEOUT,
+                    _shorten(command),
+                )
+                self._was_disconnected = True
+                await self._close_connection()
+                return None
+            except asyncssh.ProcessError as err:
+                _LOGGER.warning("Command failed: %s - %s", _shorten(command), err)
+                return None
+            except (OSError, asyncssh.Error) as err:
+                _LOGGER.warning("SSH error: %s", err)
+                self._was_disconnected = True
+                await self._close_connection()
+                return None
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch data from the ONU."""
@@ -680,16 +724,93 @@ class WAS110Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         return round(10 * math.log10(mw), 2)
 
     async def async_reboot(self) -> None:
-        """Reboot the ONU over the existing SSH session."""
-        # The session is left open: closing it here could take the pending
-        # reboot down with it on some SSH servers, and would break a poll
-        # running at the same moment. The reboot ends the session anyway.
-        if await self._async_run_command(REBOOT_COMMAND) is None:
+        """Reboot the ONU over the shared SSH session, now or not at all.
+
+        Every outcome other than "the ONU accepted the command" raises an error
+        the user sees. Nothing is ever sent twice.
+        """
+        self._raise_if_reboot_blocked()
+        try:
+            await asyncio.wait_for(self._command_lock.acquire(), REBOOT_WAIT_TIMEOUT)
+        except TimeoutError as err:
             raise HomeAssistantError(
-                f"Could not send the reboot command to {self.host}; see the log"
-            )
+                f"{self.host} is busy or not answering, so no reboot was sent"
+            ) from err
+        try:
+            self._raise_if_reboot_blocked()
+            connection = await self._async_ensure_connected()
+            # Block first: from here on the ONU may have received the command
+            self._reboot_blocked_until = time.monotonic() + REBOOT_COOLDOWN
+            await self._async_send_reboot(connection)
+        finally:
+            self._command_lock.release()
         _LOGGER.info("Reboot command sent to ONU %s", self.host)
 
+    @property
+    def _reboot_blocked_until(self) -> float:
+        """Monotonic time until which this ONU is not sent another reboot."""
+        return self.hass.data.get(REBOOT_BLOCKS_KEY, {}).get(self.host, 0.0)
+
+    @_reboot_blocked_until.setter
+    def _reboot_blocked_until(self, value: float) -> None:
+        self.hass.data.setdefault(REBOOT_BLOCKS_KEY, {})[self.host] = value
+
+    def _raise_if_reboot_blocked(self) -> None:
+        remaining = self._reboot_blocked_until - time.monotonic()
+        if remaining > 0:
+            raise HomeAssistantError(
+                f"A reboot was already sent to {self.host}; "
+                f"wait {math.ceil(remaining)} s before trying again"
+            )
+
+    async def _async_send_reboot(
+        self, connection: asyncssh.SSHClientConnection
+    ) -> None:
+        """Send the reboot command. The caller holds the lock."""
+        # On success the session is left open: closing it here could take the
+        # pending reboot down with it on some SSH servers. The reboot ends it.
+        unconfirmed = (
+            f"No confirmation from {self.host}; it may or may not be rebooting"
+        )
+        try:
+            result = await asyncio.wait_for(
+                connection.run(REBOOT_COMMAND, check=True), timeout=COMMAND_TIMEOUT
+            )
+        except asyncio.CancelledError:
+            self._drop_connection()
+            raise
+        except asyncssh.ProcessError as err:
+            if not err.exit_status or err.exit_status < 0:
+                # killed by a signal, perhaps after starting the reboot
+                raise HomeAssistantError(unconfirmed) from err
+            # the ONU answered that it did not start the reboot
+            self._reboot_blocked_until = 0.0
+            raise HomeAssistantError(
+                f"{self.host} could not run /sbin/reboot, so it was not rebooted"
+            ) from err
+        except asyncssh.ChannelOpenError as err:
+            self._was_disconnected = True
+            await self._close_connection()
+            if err.code == asyncssh.OPEN_REQUEST_SESSION_FAILED:
+                # the command had gone out before this failed
+                raise HomeAssistantError(unconfirmed) from err
+            self._reboot_blocked_until = 0.0
+            raise HomeAssistantError(
+                f"{self.host} did not accept a command, so no reboot was sent"
+            ) from err
+        except (OSError, asyncssh.Error) as err:  # includes TimeoutError
+            self._was_disconnected = True
+            await self._close_connection()
+            raise HomeAssistantError(unconfirmed) from err
+        if result.exit_status is None:
+            # the session dropped before the ONU reported a result
+            raise HomeAssistantError(unconfirmed)
+
     async def async_close(self) -> None:
-        """Close the SSH connection."""
+        """Close the SSH connection for good.
+
+        Does not wait for the lock: closing the session ends a running command,
+        and the flag stops anything still waiting from opening a new one.
+        """
+        self._closed = True
         await self._close_connection()

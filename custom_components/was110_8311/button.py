@@ -16,13 +16,18 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN, MANUFACTURER, MODEL
 from .coordinator import WAS110Coordinator
 
-PARALLEL_UPDATES = 1
+# No limit here on purpose. Home Assistant would hold a second press back until
+# the first is done, and it could then reboot the ONU long after it was made.
+# The coordinator decides instead: a press acts promptly or is refused.
+PARALLEL_UPDATES = 0
 
-RESTART_DESCRIPTION =ButtonEntityDescription(
+RESTART_DESCRIPTION = ButtonEntityDescription(
     key="restart",
     name="Restart",
     device_class=ButtonDeviceClass.RESTART,
     entity_category=EntityCategory.CONFIG,
+    # A press takes the internet connection down, so it has to be chosen
+    entity_registry_enabled_default=False,
 )
 
 

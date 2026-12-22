@@ -8,7 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Restart button** — A `Restart` button (configuration entity) on the ONU device reboots the ONU over the integration's existing SSH session. The reboot runs detached, as the firmware's own upgrade script does, so the command returns before the ONU goes down. If `reboot` is missing or the ONU cannot be reached, the press shows an error. The button stays available when polls fail, since that is when a restart is most useful. Once the ONU is back, the next successful poll sees its uptime reset and the ONU Reboot Count sensor counts it. Pressing it interrupts the fiber connection until the ONU is back up.
+- **Restart button** - A `Restart` button on the ONU device reboots the ONU over the integration's existing SSH session. It is **disabled by default**, because a press takes the fiber connection down for about two minutes; enable it from the device page. It runs `/sbin/reboot` on the ONU. If the ONU cannot be reached, is busy for more than 15 seconds, or does not confirm the command, the press shows an error. Further presses are refused for 2 minutes, so a double press cannot reboot it twice. The button stays available when polls fail, since that is when a restart is most useful. The ONU Reboot Count sensor goes up when a later poll sees a lower uptime. Contributed by [@mwolter805](https://github.com/mwolter805) in [#6](https://github.com/pentafive/8311-ha-bridge/pull/6).
+
+### Changed
+- Commands to the ONU now run one at a time, so a button press during a poll cannot open a second SSH session.
+
+### Fixed
+- Unloading or reloading the integration while it was connecting could leave an SSH session open on the ONU.
+- A connection that timed out showed an error with no reason.
 
 ## [2.2.1] - 2026-12-19
 
