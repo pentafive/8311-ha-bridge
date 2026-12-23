@@ -1,238 +1,818 @@
-# Home Assistant Lovelace Dashboard for 8311-ha-bridge
+# Home Assistant dashboard view for 8311-ha-bridge (integration)
 #
-# v8: Updated for v2.0.0 with new sensors (ISP, ONU Uptime, Memory, PON State, GTC counters)
+# Shows every sensor except GPON Serial, which is disabled by default.
+# The Restart button is left out on purpose.
 #
-# REQUIRED HACS FRONTEND INTEGRATIONS:
-# - card-mod: For conditional tile colors
-# - Mushroom: For entity cards and template cards
-# - history-explorer-card: For detailed history graphs
+# Needs two cards from HACS: Mushroom and mini-graph-card.
 #
-# ENTITY ID FORMAT:
-# HACS integration uses: sensor.8311_onu_<serial>_<sensor_key>
-# Replace "092142510000336" below with YOUR device serial from HA.
+# How to use it: open a dashboard, edit it, add a view, choose
+# "Edit in YAML" and replace everything there with this file.
+#
+# Entity IDs: sensor.8311_onu_<serial>_<sensor name>
+# Replace "YOUR_SERIAL" below with the serial in your own entity IDs.
 #
 title: 8311 ONU Monitoring
 path: 8311-onu
 icon: mdi:wan
-layout:
-  grid-template-columns: 60% 40%
-  grid-template-rows: auto
-cards:
-  - type: vertical-stack
-    view_layout:
-      grid-column: 1
+type: sections
+max_columns: 3
+badges:
+  - type: entity
+    entity: binary_sensor.8311_onu_YOUR_SERIAL_pon_link
+    name: PON Link
+    show_name: true
+    show_state: true
+  - type: entity
+    entity: binary_sensor.8311_onu_YOUR_SERIAL_pon_alarms
+    name: PON Alarms
+    show_name: true
+    show_state: true
+  - type: entity
+    entity: binary_sensor.8311_onu_YOUR_SERIAL_optical_warning
+    name: Optical Warning
+    show_name: true
+    show_state: true
+  - type: entity
+    entity: sensor.8311_onu_YOUR_SERIAL_rx_power
+    name: RX Power
+    show_name: true
+    show_state: true
+  - type: entity
+    entity: sensor.8311_onu_YOUR_SERIAL_availability
+    name: Availability
+    show_name: true
+    show_state: true
+sections:
+  - type: grid
+    column_span: 1
     cards:
-      # === CORE OPTICAL & SYSTEM HEALTH ===
-      - type: grid
-        title: Core Optical & System Health
-        columns: 3
-        square: false
+      - type: heading
+        heading: Fiber Signal
+        heading_style: title
+      - type: horizontal-stack
         cards:
-          - type: tile
-            entity: sensor.8311_onu_092142510000336_rx_power
-            name: RX Power
-            icon: mdi:arrow-down-bold-hexagon-outline
-            color: green
-            card_mod:
-              style: |
-                ha-card {
-                  {% set val = states(config.entity) | float(-100) %}
-                  {% if val < -28 %} --tile-color: #db4437;
-                  {% elif val < -27 %} --tile-color: #ffa600;
-                  {% endif %}
-                }
-          - type: tile
-            entity: sensor.8311_onu_092142510000336_tx_power
-            name: TX Power
-            icon: mdi:arrow-up-bold-hexagon-outline
-            color: green
-            card_mod:
-              style: |
-                ha-card {
-                  {% set val = states(config.entity) | float(0) %}
-                  {% if val < 2 or val > 9 %} --tile-color: #db4437;
-                  {% elif val < 4 or val > 7 %} --tile-color: #ffa600;
-                  {% endif %}
-                }
-          - type: tile
-            entity: sensor.8311_onu_092142510000336_optic_temperature
-            name: Optic Temp
-            icon: mdi:thermometer
-            color: green
-            card_mod:
-              style: |
-                ha-card {
-                  {% set val = states(config.entity) | float(0) %}
-                  {% if val > 70 %} --tile-color: #db4437;
-                  {% elif val > 60 %} --tile-color: #ffa600;
-                  {% endif %}
-                }
-          - type: tile
-            entity: sensor.8311_onu_092142510000336_voltage
-            name: Voltage
-            icon: mdi:flash
-            color: green
-            card_mod:
-              style: |
-                ha-card {
-                  {% set val = states(config.entity) | float(0) %}
-                  {% if val < 3.1 or val > 3.5 %} --tile-color: #db4437;
-                  {% elif val < 3.2 or val > 3.4 %} --tile-color: #ffa600;
-                  {% endif %}
-                }
-          - type: tile
-            entity: sensor.8311_onu_092142510000336_tx_bias_current
-            name: TX Bias
-            icon: mdi:current-ac
-            color: green
-            card_mod:
-              style: |
-                ha-card {
-                  {% set val = states(config.entity) | float(0) %}
-                  {% if val < 2 or val > 20 %} --tile-color: #db4437;
-                  {% elif val < 4 or val > 15 %} --tile-color: #ffa600;
-                  {% endif %}
-                }
-          - type: tile
-            entity: sensor.8311_onu_092142510000336_cpu0_temperature
-            name: CPU Temp
-            icon: mdi:chip
-            color: green
-            card_mod:
-              style: |
-                ha-card {
-                  {% set val = states(config.entity) | float(0) %}
-                  {% if val > 85 %} --tile-color: #db4437;
-                  {% elif val > 70 %} --tile-color: #ffa600;
-                  {% endif %}
-                }
-
-      # === DEVICE INFO & STATUS ===
-      - type: grid
-        title: Device Info & Status
-        columns: 3
-        square: false
-        cards:
-          - type: custom:mushroom-entity-card
-            entity: sensor.8311_onu_092142510000336_isp
-            name: ISP
-            icon: mdi:web
-          - type: custom:mushroom-entity-card
-            entity: sensor.8311_onu_092142510000336_vendor
-            name: Vendor
-          - type: custom:mushroom-entity-card
-            entity: sensor.8311_onu_092142510000336_module_type
-            name: Module
-            icon: mdi:memory
-          - type: custom:mushroom-entity-card
-            entity: sensor.8311_onu_092142510000336_part_number
-            name: Part Num
-          - type: custom:mushroom-entity-card
-            entity: sensor.8311_onu_092142510000336_pon_mode
-            name: PON Mode
-          - type: custom:mushroom-entity-card
-            entity: sensor.8311_onu_092142510000336_active_firmware_bank
-            name: FW Bank
-            icon: mdi:memory
-
-      # === CONNECTION & PERFORMANCE ===
-      - type: grid
-        title: Connection & Performance
-        columns: 2
-        square: false
-        cards:
-          - type: custom:mushroom-entity-card
-            entity: binary_sensor.8311_onu_092142510000336_pon_link
-            name: PON Link
-            icon: mdi:wan
-          - type: custom:mushroom-entity-card
-            entity: binary_sensor.8311_onu_092142510000336_ssh_connection
-            name: SSH Link
-          - type: custom:mushroom-entity-card
-            entity: sensor.8311_onu_092142510000336_pon_state
-            name: PON State
-            icon: mdi:state-machine
-          - type: custom:mushroom-entity-card
-            entity: sensor.8311_onu_092142510000336_ethernet_speed
-            name: Eth Speed
           - type: custom:mushroom-template-card
-            entity: sensor.8311_onu_092142510000336_onu_uptime
-            primary: ONU Uptime
-            secondary: >
-              {% set uptime = states('sensor.8311_onu_092142510000336_onu_uptime') | int(0) %}
-              {% set days = (uptime / 86400) | int %}
-              {% set hours = ((uptime % 86400) / 3600) | int %}
-              {% set minutes = ((uptime % 3600) / 60) | int %}
-              {%- if days > 0 -%}
-                {{ days }}d {{ hours }}h {{ minutes }}m
-              {%- else -%}
-                {{ hours }}h {{ minutes }}m
-              {%- endif -%}
-            icon: mdi:timer-outline
-          - type: custom:mushroom-entity-card
-            entity: sensor.8311_onu_092142510000336_memory_usage
-            name: Memory
-            icon: mdi:memory
-
-      # === GTC DIAGNOSTICS ===
-      - type: grid
-        title: GTC Diagnostics
-        columns: 4
-        square: false
+            entity: sensor.8311_onu_YOUR_SERIAL_rx_power
+            primary: RX Power
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_rx_power'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_rx_power'') else ''--'' }}'
+            icon: mdi:arrow-down-bold
+            icon_color: '{% set v = states(''sensor.8311_onu_YOUR_SERIAL_rx_power'') | float(0) %}{{ ''#607d8b'' if not has_value(''sensor.8311_onu_YOUR_SERIAL_rx_power'') else ''#f44336'' if v < -28 else ''#ff9800'' if v < -25 else ''#4caf50'' }}'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mini-graph-card
+            entities:
+              - sensor.8311_onu_YOUR_SERIAL_rx_power
+            hours_to_show: 24
+            points_per_hour: 4
+            line_color: '#4caf50'
+            height: 80
+            show:
+              name: false
+              icon: false
+              state: false
+              legend: false
+              labels: false
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
         cards:
-          - type: custom:mushroom-entity-card
-            entity: sensor.8311_onu_092142510000336_gtc_bip_errors
-            name: BIP Errors
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_tx_power
+            primary: TX Power
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_tx_power'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_tx_power'') else ''--'' }}'
+            icon: mdi:arrow-up-bold
+            icon_color: '{% set v = states(''sensor.8311_onu_YOUR_SERIAL_tx_power'') | float(0) %}{{ ''#607d8b'' if not has_value(''sensor.8311_onu_YOUR_SERIAL_tx_power'') else ''#f44336'' if v < 2 or v > 9 else ''#ff9800'' if v < 3 or v > 8 else ''#4caf50'' }}'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mini-graph-card
+            entities:
+              - sensor.8311_onu_YOUR_SERIAL_tx_power
+            hours_to_show: 24
+            points_per_hour: 4
+            line_color: '#ff9800'
+            height: 80
+            show:
+              name: false
+              icon: false
+              state: false
+              legend: false
+              labels: false
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_tx_bias_current
+            primary: TX Bias
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_tx_bias_current'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_tx_bias_current'') else ''--'' }}'
+            icon: mdi:current-dc
+            icon_color: '{% set v = states(''sensor.8311_onu_YOUR_SERIAL_tx_bias_current'') | float(0) %}{{ ''#607d8b'' if not has_value(''sensor.8311_onu_YOUR_SERIAL_tx_bias_current'') else ''#f44336'' if v > 20 else ''#ff9800'' if v > 15 else ''#4caf50'' }}'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mini-graph-card
+            entities:
+              - sensor.8311_onu_YOUR_SERIAL_tx_bias_current
+            hours_to_show: 24
+            points_per_hour: 4
+            line_color: '#9c27b0'
+            height: 80
+            show:
+              name: false
+              icon: false
+              state: false
+              legend: false
+              labels: false
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_voltage
+            primary: Voltage
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_voltage'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_voltage'') else ''--'' }}'
+            icon: mdi:flash
+            icon_color: '{% set v = states(''sensor.8311_onu_YOUR_SERIAL_voltage'') | float(0) %}{{ ''#607d8b'' if not has_value(''sensor.8311_onu_YOUR_SERIAL_voltage'') else ''#f44336'' if v < 3.0 or v > 3.5 else ''#ff9800'' if v < 3.2 else ''#4caf50'' }}'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mini-graph-card
+            entities:
+              - sensor.8311_onu_YOUR_SERIAL_voltage
+            hours_to_show: 24
+            points_per_hour: 4
+            line_color: '#2196f3'
+            height: 80
+            show:
+              name: false
+              icon: false
+              state: false
+              legend: false
+              labels: false
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_rx_power_mw
+            primary: RX Power (mW)
+            secondary: '{% set v = states(''sensor.8311_onu_YOUR_SERIAL_rx_power_mw'') | float(0) %}{{ ''%.4f mW'' % v if has_value(''sensor.8311_onu_YOUR_SERIAL_rx_power_mw'') else ''--'' }}'
+            icon: mdi:arrow-down-bold
+            icon_color: '#4caf50'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_tx_power_mw
+            primary: TX Power (mW)
+            secondary: '{% set v = states(''sensor.8311_onu_YOUR_SERIAL_tx_power_mw'') | float(0) %}{{ ''%.2f mW'' % v if has_value(''sensor.8311_onu_YOUR_SERIAL_tx_power_mw'') else ''--'' }}'
+            icon: mdi:arrow-up-bold
+            icon_color: '#ff9800'
+            fill_container: true
+            tap_action:
+              action: more-info
+        grid_options:
+          columns: 12
+  - type: grid
+    column_span: 1
+    cards:
+      - type: heading
+        heading: Link Status
+        heading_style: title
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: binary_sensor.8311_onu_YOUR_SERIAL_pon_link
+            primary: PON Link
+            secondary: '{{ {''on'': ''Connected'', ''off'': ''Down''}.get(states(''binary_sensor.8311_onu_YOUR_SERIAL_pon_link''), ''--'') }}'
+            icon: mdi:wan
+            icon_color: '{{ {''on'': ''#4caf50'', ''off'': ''#f44336''}.get(states(''binary_sensor.8311_onu_YOUR_SERIAL_pon_link''), ''#607d8b'') }}'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mushroom-template-card
+            entity: binary_sensor.8311_onu_YOUR_SERIAL_ssh_connection
+            primary: SSH Connection
+            secondary: '{{ {''on'': ''Connected'', ''off'': ''Down''}.get(states(''binary_sensor.8311_onu_YOUR_SERIAL_ssh_connection''), ''--'') }}'
+            icon: mdi:ssh
+            icon_color: '{{ {''on'': ''#4caf50'', ''off'': ''#f44336''}.get(states(''binary_sensor.8311_onu_YOUR_SERIAL_ssh_connection''), ''#607d8b'') }}'
+            fill_container: true
+            tap_action:
+              action: more-info
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: binary_sensor.8311_onu_YOUR_SERIAL_pon_alarms
+            primary: PON Alarms
+            secondary: '{{ {''on'': ''Problem'', ''off'': ''OK''}.get(states(''binary_sensor.8311_onu_YOUR_SERIAL_pon_alarms''), ''--'') }}'
+            icon: mdi:alert-octagon
+            icon_color: '{{ {''on'': ''#f44336'', ''off'': ''#4caf50''}.get(states(''binary_sensor.8311_onu_YOUR_SERIAL_pon_alarms''), ''#607d8b'') }}'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mushroom-template-card
+            entity: binary_sensor.8311_onu_YOUR_SERIAL_optical_warning
+            primary: Optical Warning
+            secondary: '{{ {''on'': ''Problem'', ''off'': ''OK''}.get(states(''binary_sensor.8311_onu_YOUR_SERIAL_optical_warning''), ''--'') }}'
+            icon: mdi:laser-pointer
+            icon_color: '{{ {''on'': ''#f44336'', ''off'': ''#4caf50''}.get(states(''binary_sensor.8311_onu_YOUR_SERIAL_optical_warning''), ''#607d8b'') }}'
+            fill_container: true
+            tap_action:
+              action: more-info
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_pon_state
+            primary: PON State
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_pon_state'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_pon_state'') else ''--'' }}'
+            icon: mdi:state-machine
+            icon_color: '#2196f3'
+            fill_container: true
+            tap_action:
+              action: more-info
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_pon_previous_state
+            primary: Previous State
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_pon_previous_state'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_pon_previous_state'') else ''--'' }}'
+            icon: mdi:history
+            icon_color: '#607d8b'
+            fill_container: true
+            tap_action:
+              action: more-info
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_pon_time_in_state
+            primary: Time in State
+            secondary: '{% set v = states(''sensor.8311_onu_YOUR_SERIAL_pon_time_in_state'') | float(0) %}{{ ''%dd %dh'' % (v // 86400, v % 86400 // 3600) if v >= 86400 else ''%dh %dm'' % (v // 3600, v % 3600 // 60) if has_value(''sensor.8311_onu_YOUR_SERIAL_pon_time_in_state'') else ''--'' }}'
+            icon: mdi:link-variant
+            icon_color: '#2196f3'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_onu_uptime
+            primary: ONU Uptime
+            secondary: '{% set v = states(''sensor.8311_onu_YOUR_SERIAL_onu_uptime'') | float(0) %}{{ ''%dd %dh'' % (v // 86400, v % 86400 // 3600) if v >= 86400 else ''%dh %dm'' % (v // 3600, v % 3600 // 60) if has_value(''sensor.8311_onu_YOUR_SERIAL_onu_uptime'') else ''--'' }}'
+            icon: mdi:clock-outline
+            icon_color: '#795548'
+            fill_container: true
+            tap_action:
+              action: more-info
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_last_reboot_detected
+            primary: Last Reboot
+            secondary: '{{ as_timestamp(states(''sensor.8311_onu_YOUR_SERIAL_last_reboot_detected'')) | timestamp_custom(''%b %-d, %H:%M'') if has_value(''sensor.8311_onu_YOUR_SERIAL_last_reboot_detected'') else ''--'' }}'
+            icon: mdi:restart-alert
+            icon_color: '#795548'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_onu_reboot_count
+            primary: Reboot Count
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_onu_reboot_count'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_onu_reboot_count'') else ''--'' }}'
+            icon: mdi:restart
+            icon_color: '#607d8b'
+            fill_container: true
+            tap_action:
+              action: more-info
+        grid_options:
+          columns: 12
+  - type: grid
+    column_span: 1
+    cards:
+      - type: heading
+        heading: Traffic & Errors
+        heading_style: title
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_gem_downstream
+            primary: Downstream
+            secondary: '{% set v = states(''sensor.8311_onu_YOUR_SERIAL_gem_downstream'') | float(0) %}{{ ''%.2f TB'' % (v / 1e12) if v >= 1e12 else ''%.1f GB'' % (v / 1e9) if has_value(''sensor.8311_onu_YOUR_SERIAL_gem_downstream'') else ''--'' }}'
+            icon: mdi:download
+            icon_color: '#4caf50'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_gem_upstream
+            primary: Upstream
+            secondary: '{% set v = states(''sensor.8311_onu_YOUR_SERIAL_gem_upstream'') | float(0) %}{{ ''%.2f TB'' % (v / 1e12) if v >= 1e12 else ''%.1f GB'' % (v / 1e9) if has_value(''sensor.8311_onu_YOUR_SERIAL_gem_upstream'') else ''--'' }}'
+            icon: mdi:upload
+            icon_color: '#ff9800'
+            fill_container: true
+            tap_action:
+              action: more-info
+        grid_options:
+          columns: 12
+      - type: custom:mini-graph-card
+        name: GB per Hour
+        icon: mdi:swap-vertical
+        hours_to_show: 24
+        group_by: hour
+        aggregate_func: delta
+        value_factor: -9
+        unit: GB
+        decimals: 1
+        height: 140
+        lower_bound: 0
+        show:
+          graph: bar
+          state: false
+          labels: true
+          legend: true
+        entities:
+          - entity: sensor.8311_onu_YOUR_SERIAL_gem_downstream
+            name: Down
+            color: '#4caf50'
+          - entity: sensor.8311_onu_YOUR_SERIAL_gem_upstream
+            name: Up
+            color: '#ff9800'
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_gtc_bip_errors
+            primary: BIP Errors
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_gtc_bip_errors'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_gtc_bip_errors'') else ''--'' }}'
             icon: mdi:alert-circle-outline
-          - type: custom:mushroom-entity-card
-            entity: sensor.8311_onu_092142510000336_gtc_fec_corrected
-            name: FEC Corr
-            icon: mdi:check-circle-outline
-          - type: custom:mushroom-entity-card
-            entity: sensor.8311_onu_092142510000336_gtc_fec_uncorrected
-            name: FEC Uncorr
+            icon_color: '{{ ''#607d8b'' if not has_value(''sensor.8311_onu_YOUR_SERIAL_gtc_bip_errors'') else ''#ff9800'' if states(''sensor.8311_onu_YOUR_SERIAL_gtc_bip_errors'') | int(0) > 0 else ''#4caf50'' }}'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_gtc_fec_uncorrected
+            primary: FEC Uncorrected
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_gtc_fec_uncorrected'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_gtc_fec_uncorrected'') else ''--'' }}'
             icon: mdi:close-circle-outline
-          - type: custom:mushroom-entity-card
-            entity: sensor.8311_onu_092142510000336_gtc_lods_events
-            name: LODS
+            icon_color: '{{ ''#607d8b'' if not has_value(''sensor.8311_onu_YOUR_SERIAL_gtc_fec_uncorrected'') else ''#ff9800'' if states(''sensor.8311_onu_YOUR_SERIAL_gtc_fec_uncorrected'') | int(0) > 0 else ''#4caf50'' }}'
+            fill_container: true
+            tap_action:
+              action: more-info
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_gtc_fec_corrected
+            primary: FEC Corrected
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_gtc_fec_corrected'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_gtc_fec_corrected'') else ''--'' }}'
+            icon: mdi:check-circle-outline
+            icon_color: '#2196f3'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_gtc_lods_events
+            primary: LODS Events
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_gtc_lods_events'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_gtc_lods_events'') else ''--'' }}'
             icon: mdi:signal-off
-
-  # === HISTORY GRAPHS ===
-  - type: custom:history-explorer-card
-    view_layout:
-      grid-column: 2
-    header: ONU Performance History
-    defaultTimeRange: 24h
-    refresh:
-      interval: 60
-    lineMode: stepped
-    graphs:
-      - type: line
-        options: { height: 150 }
+            icon_color: '#607d8b'
+            fill_container: true
+            tap_action:
+              action: more-info
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_gem_key_errors
+            primary: Key Errors
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_gem_key_errors'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_gem_key_errors'') else ''--'' }}'
+            icon: mdi:key-alert
+            icon_color: '{{ ''#607d8b'' if not has_value(''sensor.8311_onu_YOUR_SERIAL_gem_key_errors'') else ''#ff9800'' if states(''sensor.8311_onu_YOUR_SERIAL_gem_key_errors'') | int(0) > 0 else ''#4caf50'' }}'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_pon_link_drops
+            primary: Link Drops
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_pon_link_drops'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_pon_link_drops'') else ''--'' }}'
+            icon: mdi:connection
+            icon_color: '{{ ''#607d8b'' if not has_value(''sensor.8311_onu_YOUR_SERIAL_pon_link_drops'') else ''#ff9800'' if states(''sensor.8311_onu_YOUR_SERIAL_pon_link_drops'') | int(0) > 0 else ''#4caf50'' }}'
+            fill_container: true
+            tap_action:
+              action: more-info
+        grid_options:
+          columns: 12
+  - type: grid
+    column_span: 1
+    cards:
+      - type: heading
+        heading: Temperature & Load
+        heading_style: title
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_optic_temperature
+            primary: Optic Temp
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_optic_temperature'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_optic_temperature'') else ''--'' }}'
+            icon: mdi:thermometer
+            icon_color: '{% set v = states(''sensor.8311_onu_YOUR_SERIAL_optic_temperature'') | float(0) %}{% if state_attr(''sensor.8311_onu_YOUR_SERIAL_optic_temperature'', ''unit_of_measurement'') == ''°F'' %}{% set v = (v - 32) / 1.8 %}{% endif %}{{ ''#607d8b'' if not has_value(''sensor.8311_onu_YOUR_SERIAL_optic_temperature'') else ''#f44336'' if v > 70 else ''#ff9800'' if v > 60 else ''#4caf50'' }}'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mini-graph-card
+            entities:
+              - sensor.8311_onu_YOUR_SERIAL_optic_temperature
+            hours_to_show: 24
+            points_per_hour: 4
+            line_color: '#ff9800'
+            height: 80
+            show:
+              name: false
+              icon: false
+              state: false
+              legend: false
+              labels: false
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_cpu0_temperature
+            primary: CPU0 Temp
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_cpu0_temperature'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_cpu0_temperature'') else ''--'' }}'
+            icon: mdi:chip
+            icon_color: '{% set v = states(''sensor.8311_onu_YOUR_SERIAL_cpu0_temperature'') | float(0) %}{% if state_attr(''sensor.8311_onu_YOUR_SERIAL_cpu0_temperature'', ''unit_of_measurement'') == ''°F'' %}{% set v = (v - 32) / 1.8 %}{% endif %}{{ ''#607d8b'' if not has_value(''sensor.8311_onu_YOUR_SERIAL_cpu0_temperature'') else ''#f44336'' if v > 85 else ''#ff9800'' if v > 70 else ''#4caf50'' }}'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mini-graph-card
+            entities:
+              - sensor.8311_onu_YOUR_SERIAL_cpu0_temperature
+            hours_to_show: 24
+            points_per_hour: 4
+            line_color: '#f44336'
+            height: 80
+            show:
+              name: false
+              icon: false
+              state: false
+              legend: false
+              labels: false
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_cpu1_temperature
+            primary: CPU1 Temp
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_cpu1_temperature'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_cpu1_temperature'') else ''--'' }}'
+            icon: mdi:chip
+            icon_color: '{% set v = states(''sensor.8311_onu_YOUR_SERIAL_cpu1_temperature'') | float(0) %}{% if state_attr(''sensor.8311_onu_YOUR_SERIAL_cpu1_temperature'', ''unit_of_measurement'') == ''°F'' %}{% set v = (v - 32) / 1.8 %}{% endif %}{{ ''#607d8b'' if not has_value(''sensor.8311_onu_YOUR_SERIAL_cpu1_temperature'') else ''#f44336'' if v > 85 else ''#ff9800'' if v > 70 else ''#4caf50'' }}'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mini-graph-card
+            entities:
+              - sensor.8311_onu_YOUR_SERIAL_cpu1_temperature
+            hours_to_show: 24
+            points_per_hour: 4
+            line_color: '#9c27b0'
+            height: 80
+            show:
+              name: false
+              icon: false
+              state: false
+              legend: false
+              labels: false
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_memory_usage
+            primary: Memory
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_memory_usage'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_memory_usage'') else ''--'' }}'
+            icon: mdi:memory
+            icon_color: '#607d8b'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_memory_used
+            primary: Memory Used
+            secondary: '{% set v = states(''sensor.8311_onu_YOUR_SERIAL_memory_used'') | float(0) %}{{ ''%.0f MB'' % (v / 1000) if has_value(''sensor.8311_onu_YOUR_SERIAL_memory_used'') else ''--'' }}'
+            icon: mdi:memory
+            icon_color: '#607d8b'
+            fill_container: true
+            tap_action:
+              action: more-info
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_cpu_load_1m
+            primary: Load 1m
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_cpu_load_1m'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_cpu_load_1m'') else ''--'' }}'
+            icon: mdi:cpu-64-bit
+            icon_color: '#2196f3'
+            fill_container: true
+            tap_action:
+              action: more-info
+            layout: vertical
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_cpu_load_5m
+            primary: Load 5m
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_cpu_load_5m'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_cpu_load_5m'') else ''--'' }}'
+            icon: mdi:cpu-64-bit
+            icon_color: '#2196f3'
+            fill_container: true
+            tap_action:
+              action: more-info
+            layout: vertical
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_cpu_load_15m
+            primary: Load 15m
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_cpu_load_15m'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_cpu_load_15m'') else ''--'' }}'
+            icon: mdi:cpu-64-bit
+            icon_color: '#2196f3'
+            fill_container: true
+            tap_action:
+              action: more-info
+            layout: vertical
+        grid_options:
+          columns: 12
+  - type: grid
+    column_span: 1
+    cards:
+      - type: heading
+        heading: Device
+        heading_style: title
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_isp
+            primary: ISP
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_isp'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_isp'') else ''--'' }}'
+            icon: mdi:web
+            icon_color: '#2196f3'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_olt_vendor
+            primary: OLT Vendor
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_olt_vendor'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_olt_vendor'') else ''--'' }}'
+            icon: mdi:server-network
+            icon_color: '#2196f3'
+            fill_container: true
+            tap_action:
+              action: more-info
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_vendor
+            primary: Vendor
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_vendor'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_vendor'') else ''--'' }}'
+            icon: mdi:factory
+            icon_color: '#607d8b'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_part_number
+            primary: Part Number
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_part_number'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_part_number'') else ''--'' }}'
+            icon: mdi:barcode
+            icon_color: '#607d8b'
+            fill_container: true
+            tap_action:
+              action: more-info
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_hardware_revision
+            primary: Hardware Revision
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_hardware_revision'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_hardware_revision'') else ''--'' }}'
+            icon: mdi:tag
+            icon_color: '#607d8b'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_module_type
+            primary: Module Type
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_module_type'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_module_type'') else ''--'' }}'
+            icon: mdi:expansion-card
+            icon_color: '#607d8b'
+            fill_container: true
+            tap_action:
+              action: more-info
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_pon_mode
+            primary: PON Mode
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_pon_mode'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_pon_mode'') else ''--'' }}'
+            icon: mdi:lan
+            icon_color: '#607d8b'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_pon_vendor_id
+            primary: PON Vendor ID
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_pon_vendor_id'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_pon_vendor_id'') else ''--'' }}'
+            icon: mdi:identifier
+            icon_color: '#607d8b'
+            fill_container: true
+            tap_action:
+              action: more-info
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_active_firmware_bank
+            primary: Firmware Bank
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_active_firmware_bank'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_active_firmware_bank'') else ''--'' }}'
+            icon: mdi:numeric
+            icon_color: '#607d8b'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_ethernet_speed
+            primary: Ethernet Speed
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_ethernet_speed'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_ethernet_speed'') else ''--'' }}'
+            icon: mdi:ethernet
+            icon_color: '#607d8b'
+            fill_container: true
+            tap_action:
+              action: more-info
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_firmware_version
+            primary: Firmware
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_firmware_version'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_firmware_version'') else ''--'' }}'
+            icon: mdi:package-variant-closed
+            icon_color: '#607d8b'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_standby_firmware_version
+            primary: Standby Firmware
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_standby_firmware_version'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_standby_firmware_version'') else ''--'' }}'
+            icon: mdi:package-variant
+            icon_color: '#607d8b'
+            fill_container: true
+            tap_action:
+              action: more-info
+        grid_options:
+          columns: 12
+  - type: grid
+    column_span: 1
+    cards:
+      - type: heading
+        heading: Monitoring Health
+        heading_style: title
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_availability
+            primary: Availability
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_availability'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_availability'') else ''--'' }}'
+            icon: mdi:percent-circle
+            icon_color: '{% set v = states(''sensor.8311_onu_YOUR_SERIAL_availability'') | float(0) %}{{ ''#607d8b'' if not has_value(''sensor.8311_onu_YOUR_SERIAL_availability'') else ''#f44336'' if v < 90 else ''#ff9800'' if v < 98 else ''#4caf50'' }}'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mini-graph-card
+            entities:
+              - sensor.8311_onu_YOUR_SERIAL_availability
+            hours_to_show: 24
+            points_per_hour: 4
+            line_color: '#00bcd4'
+            height: 80
+            show:
+              name: false
+              icon: false
+              state: false
+              legend: false
+              labels: false
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_error_rate
+            primary: Error Rate
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_error_rate'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_error_rate'') else ''--'' }}'
+            icon: mdi:chart-line-variant
+            icon_color: '#607d8b'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_consecutive_errors
+            primary: Consecutive Errors
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_consecutive_errors'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_consecutive_errors'') else ''--'' }}'
+            icon: mdi:alert-circle
+            icon_color: '{{ ''#607d8b'' if not has_value(''sensor.8311_onu_YOUR_SERIAL_consecutive_errors'') else ''#ff9800'' if states(''sensor.8311_onu_YOUR_SERIAL_consecutive_errors'') | int(0) > 0 else ''#4caf50'' }}'
+            fill_container: true
+            tap_action:
+              action: more-info
+        grid_options:
+          columns: 12
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_ssh_reconnections
+            primary: Reconnections
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_ssh_reconnections'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_ssh_reconnections'') else ''--'' }}'
+            icon: mdi:refresh
+            icon_color: '#607d8b'
+            fill_container: true
+            tap_action:
+              action: more-info
+          - type: custom:mushroom-template-card
+            entity: sensor.8311_onu_YOUR_SERIAL_total_updates
+            primary: Total Updates
+            secondary: '{{ states(''sensor.8311_onu_YOUR_SERIAL_total_updates'', with_unit=True) if has_value(''sensor.8311_onu_YOUR_SERIAL_total_updates'') else ''--'' }}'
+            icon: mdi:counter
+            icon_color: '#607d8b'
+            fill_container: true
+            tap_action:
+              action: more-info
+        grid_options:
+          columns: 12
+  - type: grid
+    column_span: 3
+    cards:
+      - type: heading
+        heading: History
+        heading_style: title
+      - type: history-graph
+        title: Signal
+        hours_to_show: 24
         entities:
-          - entity: sensor.8311_onu_092142510000336_rx_power
-            name: RX Power (dBm)
-          - entity: sensor.8311_onu_092142510000336_tx_power
-            name: TX Power (dBm)
-      - type: line
-        options: { height: 150 }
+          - entity: sensor.8311_onu_YOUR_SERIAL_rx_power
+            name: RX Power
+          - entity: sensor.8311_onu_YOUR_SERIAL_tx_power
+            name: TX Power
+        grid_options:
+          columns: 18
+      - type: history-graph
+        title: Temperatures
+        hours_to_show: 24
         entities:
-          - entity: sensor.8311_onu_092142510000336_optic_temperature
-            name: Optic Temp (°C)
-          - entity: sensor.8311_onu_092142510000336_cpu0_temperature
-            name: CPU0 Temp (°C)
-      - type: line
-        options: { height: 100 }
+          - entity: sensor.8311_onu_YOUR_SERIAL_optic_temperature
+            name: Optic
+          - entity: sensor.8311_onu_YOUR_SERIAL_cpu0_temperature
+            name: CPU0
+          - entity: sensor.8311_onu_YOUR_SERIAL_cpu1_temperature
+            name: CPU1
+        grid_options:
+          columns: 18
+      - type: history-graph
+        title: Laser
+        hours_to_show: 24
         entities:
-          - entity: sensor.8311_onu_092142510000336_voltage
-            name: Voltage (V)
-      - type: line
-        options: { height: 100 }
+          - entity: sensor.8311_onu_YOUR_SERIAL_tx_bias_current
+            name: TX Bias
+          - entity: sensor.8311_onu_YOUR_SERIAL_voltage
+            name: Voltage
+        grid_options:
+          columns: 18
+      - type: history-graph
+        title: System
+        hours_to_show: 24
         entities:
-          - entity: sensor.8311_onu_092142510000336_tx_bias_current
-            name: TX Bias (mA)
-      - type: line
-        options: { height: 80 }
-        entities:
-          - entity: sensor.8311_onu_092142510000336_memory_usage
-            name: Memory (%)
+          - entity: sensor.8311_onu_YOUR_SERIAL_cpu_load_1m
+            name: CPU Load (1m)
+          - entity: sensor.8311_onu_YOUR_SERIAL_availability
+            name: Availability
+        grid_options:
+          columns: 18

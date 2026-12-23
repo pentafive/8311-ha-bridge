@@ -16,7 +16,7 @@ Common issues and solutions for 8311 HA Bridge.
 **Check:**
 1. SSH access to ONU: `ssh root@192.168.11.1`
 2. Correct password in integration config
-3. Network routing to 192.168.11.0/24 subnet
+3. Network routing to 192.168.11.1. On a UniFi gateway, see [UniFi Gateway Setup](UCG-Fiber-Setup)
 
 **Debug:**
 1. Go to Settings → Devices & Services → 8311 ONU Monitor
@@ -39,10 +39,9 @@ logger:
 
 ### New sensors not appearing after update
 
-After updating to v2.0.0:
-1. Reload integration (not just HA restart)
-2. Check Settings → Devices & Services → 8311 ONU Monitor → device
-3. New sensors like ISP, Memory, GTC counters should appear
+1. Restart Home Assistant. An update of the integration only takes effect after a restart
+2. Check Settings → Devices & Services → 8311 ONU Monitor → device, including its **Diagnostic** section
+3. Docker: run `git pull`, then `docker compose up -d --build`. Without `--build` the old version keeps running
 
 ### Configure dialog fails to open
 
@@ -58,7 +57,9 @@ After updating to v2.0.0:
 
 **Cause:** One poll runs a single chained command on the ONU. Up to v2.2.0 it had to finish within 10 seconds, and an ONU that was briefly busy overran that.
 
-**Solution:** Update to v2.2.1 or later, which allows 30 seconds. If it still happens, raise the scan interval under **Configure**.
+**Solution:** Update to v2.4.0 or later. It allows 30 seconds for a poll, and keeps the last values when a single poll fails. The sensors become unavailable when a second poll in a row fails. A refused login still makes them unavailable at once.
+
+To see whether polls still fail, look at **Availability** and **Error Rate**. If they fail at regular times, look at the network rather than the ONU: see [UniFi Gateway Setup](UCG-Fiber-Setup) if your router is a UniFi gateway.
 
 ### Last Reboot Detected stays "unknown" after an ONU reboot
 
@@ -76,7 +77,11 @@ After updating to v2.0.0:
 
 **Cause:** The Restart button is disabled by default, because pressing it takes the internet down for about two minutes.
 
-**Solution:** Open the ONU's device page, select the disabled **Restart** entity and enable it. The integration reloads within about 30 seconds.
+**Solution (Docker):** Set `RESTART_BUTTON_ENABLED=True` in `.env` and run `docker compose up -d`. If a press does nothing, the reason is in the container log.
+
+**Solution (integration):** Open the ONU's device page, select the disabled **Restart** entity and enable it. The integration reloads within about 30 seconds. The button then appears under **Configuration**:
+
+![Restart button](https://raw.githubusercontent.com/pentafive/8311-ha-bridge/main/images/restart-button.png)
 
 ### Re-authentication required
 
@@ -93,13 +98,12 @@ If credentials change:
 
 ### Container can't reach WAS-110
 
-**Symptoms:** Logs show "Host 192.168.11.1 is not responding to ping"
+**Symptoms:** Logs show "Unable to connect to 192.168.11.1"
 
 **Solutions:**
-1. Check gateway alias: `ip addr show <interface> | grep 192.168.11`
-2. If missing, restore it: `ip addr add 192.168.11.2/24 dev <interface>`
-3. Check Docker host routing: `ip route get 192.168.11.1`
-4. Verify WAS-110 is powered and connected
+1. On a UniFi gateway, check the static route or the IP alias from [UniFi Gateway Setup](UCG-Fiber-Setup)
+2. Check Docker host routing: `ip route get 192.168.11.1`. It should go through your gateway. If it shows a Docker network, see [Docker Host Uses the Same Network](UCG-Fiber-Setup#docker-host-uses-the-same-network)
+3. Verify WAS-110 is powered and connected
 
 ### SSH connection refused
 
@@ -117,9 +121,9 @@ If credentials change:
 
 **Cause:** WAS-110 has aggressive SSH rate limiting
 
-**Solution:** The bridge already combines commands to minimize connections. If still occurring:
+**Solution:** Update to v2.4.0 or later, which keeps one SSH session open. If still occurring:
 - Increase `POLL_INTERVAL_SECONDS` (default: 60)
-- Increase `SSH_TIMEOUT_SECONDS` (default: 10)
+- Increase `SSH_TIMEOUT_SECONDS`, the time allowed for connecting (default: 10)
 
 ### No sensors appearing in Home Assistant
 
@@ -145,6 +149,8 @@ mosquitto_sub -h YOUR_MQTT_BROKER -t "homeassistant/#" -v
 2. Bridge lost connection to MQTT broker
 3. Container crashed
 
+If Consecutive Errors still has a value, the bridge is running and the ONU has stopped answering. If the ONU has not answered since the bridge started, everything is unavailable.
+
 **Check:**
 ```bash
 docker logs --tail 50 8311-ha-bridge
@@ -160,16 +166,15 @@ docker ps | grep 8311
 **Symptoms:** Values seem wrong (e.g., -100 dBm constantly)
 
 **Causes:**
-1. EEPROM read failed - check SSH connectivity
-2. Device in low-power state - access web UI to wake it
-3. No fiber connected - check physical connection
+1. No fiber connected. RX Power shows -100 when the module receives no light
+2. The laser is off. TX Power shows -100 then
 
 ### Missing metrics
 
 **Some sensors show data, others don't**
 
 **Check:**
-1. Set `DEBUG_MODE=True` to see detailed logs
+1. Turn on debug logs: `DEBUG_MODE=True` for Docker, or the logger setting at the top of this page for the integration
 2. Verify 8311 firmware version supports all metrics
 3. Some metrics require specific PON states (e.g., link must be up)
 
@@ -189,16 +194,13 @@ docker ps | grep 8311
 
 ## Gateway-Specific Issues
 
-### Alias keeps disappearing (UniFi)
+### SSH Reconnections keeps rising (UniFi)
 
-**Cause:** UniFi controller provisioning removes interface customizations
+**Symptoms:** SSH Reconnections goes up at regular times, often every 15 minutes, and some polls fail.
 
-**Solution:** Use cron-based resilience instead of on-boot scripts. See [[UCG-Fiber-Setup]].
+**Cause:** The gateway uses an IP alias to reach the ONU. UniFi drops it each time the WAN renews its DHCP lease, which cuts the connection. [How this happens](UCG-Fiber-Setup#why-the-onu-disappears-dhcp-renewals)
 
-**Monitor:**
-```bash
-grep "was110-alias" /var/log/messages | tail -10
-```
+**Solution:** Use the static route and remove the alias. With both in place, the connection is still cut. See [Moving From the Alias to the Route](UCG-Fiber-Setup#moving-from-the-alias-to-the-route).
 
 ### Silent monitoring failures
 
@@ -206,8 +208,7 @@ grep "was110-alias" /var/log/messages | tail -10
 
 **Prevention:**
 1. Monitor the `onu_uptime` sensor in HA (integration) or `bridge_uptime` (Docker)
-2. Create HA automation to alert if `ssh_connection` goes offline
-3. Check alias restoration logs periodically
+2. Create an automation that alerts you when SSH Connection is off or unavailable for 10 minutes. See [Dashboard Examples](Dashboard-Examples#alert-when-monitoring-stops)
 
 ---
 

@@ -19,8 +19,9 @@ Monitor your XGS-PON fiber ONU running [8311 community firmware](https://github.
 - **Link Status** - PON state with detailed status codes, PON alarm detection (LOS/LODS/LOF)
 - **Device Information** - Vendor, part number, firmware bank, PON mode, OLT vendor
 - **System Monitoring** - CPU load, memory usage, ONU uptime
+- **Warnings** - Optical Warning when the module leaves its own limits, and a count of fiber link drops
 - **Health Monitoring** - Rolling availability, error tracking, SSH reconnection counting, ONU reboot detection
-- **Restart Button** - Reboot the ONU from Home Assistant (integration only). Disabled by default; enable it from the device page. Your fiber internet drops for about two minutes
+- **Restart Button** - Reboot the ONU from Home Assistant. Disabled by default; enable it from the device page, or with `RESTART_BUTTON_ENABLED` for the Docker bridge. Your fiber internet drops for about two minutes
 - **Two Deployment Options** - Native Home Assistant integration or Docker/MQTT bridge
 
 ## Supported Hardware
@@ -65,7 +66,7 @@ For users who prefer container deployment or need MQTT-based integration:
 
 3. **Run with Docker Compose:**
     ```bash
-    docker-compose up -d --build
+    docker compose up -d --build
     ```
 
 See [Alternative Deployments](https://github.com/pentafive/8311-ha-bridge/wiki/Alternative-Deployments) for systemd, Proxmox LXC, Synology, and Kubernetes options.
@@ -107,13 +108,19 @@ All configuration via environment variables. See `.env.example` for the full lis
 | `WAS_110_HOST` | ONU IP address | `192.168.11.1` |
 | `WAS_110_PASS` | SSH password | `""` |
 | `HA_MQTT_BROKER` | MQTT broker host | `homeassistant.local` |
-| `HA_MQTT_PASS` | MQTT password | *required* |
+| `HA_MQTT_USER` | MQTT user | `8311-ha-bridge` |
+| `HA_MQTT_PASS` | MQTT password. If empty, the bridge connects without a login | `""` |
+| `POLL_INTERVAL_SECONDS` | Seconds between polls | `60` |
+| `RESTART_BUTTON_ENABLED` | Add a button that reboots the ONU. Anyone who can publish to your MQTT broker can then reboot it too | `False` |
+
+The bridge has the same sensors as the integration, plus Bridge Uptime.
 
 ## Documentation
 
 📚 **[Full Documentation Wiki](https://github.com/pentafive/8311-ha-bridge/wiki)**
 
 - [Home](https://github.com/pentafive/8311-ha-bridge/wiki/Home) - Overview and quick start
+- [KPI Reference](https://github.com/pentafive/8311-ha-bridge/wiki/KPI-Reference) - What each sensor means and what is normal
 - [UCG-Fiber Setup](https://github.com/pentafive/8311-ha-bridge/wiki/UCG-Fiber-Setup) - UniFi gateway configuration
 - [Dashboard Examples](https://github.com/pentafive/8311-ha-bridge/wiki/Dashboard-Examples) - Lovelace configs with screenshots
 - [Troubleshooting](https://github.com/pentafive/8311-ha-bridge/wiki/Troubleshooting) - Common issues and solutions
@@ -123,6 +130,7 @@ All configuration via environment variables. See `.env.example` for the full lis
 
 - **ONU Device** - Any XGS-PON ONU with [8311 community firmware](https://github.com/up-n-atom/8311)
 - **SSH Access** - SSH enabled on the ONU (default: `root@192.168.11.1`)
+- **Network Access** - Home Assistant or the Docker host has to reach the ONU's address. On a UniFi gateway this takes one [static route](https://github.com/pentafive/8311-ha-bridge/wiki/UCG-Fiber-Setup)
 - **Home Assistant** - 2024.12 or newer (for the integration)
 
 ### For Docker Bridge Only
@@ -133,7 +141,7 @@ All configuration via environment variables. See `.env.example` for the full lis
 
 ### Data Sources
 
-The integration reads from multiple sources on the ONU:
+Both versions read from multiple sources on the ONU:
 
 1. **EEPROM51** - Real-time optical diagnostics (power, temperature, voltage)
 2. **EEPROM50** - Static device information (vendor, serial, part number)
@@ -150,6 +158,7 @@ See [CHANGELOG.md](CHANGELOG.md) for full release history.
 
 | Version | Type | Description |
 |---------|------|-------------|
+| 2.4.0 | Both | One failed poll no longer makes the sensors unavailable. Docker bridge: same sensors as the integration, optional Restart button |
 | 2.3.0 | Integration | Restart button, fiber link drop counter, optical warnings, firmware versions, one failed reading no longer spoils a poll |
 | 2.2.1 | Integration | Configure dialog fix, last-reboot timestamp fix, 30 s command timeout, Marketplace metadata |
 | 2.2.0 | Integration | SSH leak complete fix, PON alarms, GEM traffic, OLT vendor, CPU load |

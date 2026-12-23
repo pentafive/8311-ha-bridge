@@ -26,12 +26,11 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.was110_8311.const import CONF_SCAN_INTERVAL, DOMAIN
 from custom_components.was110_8311.coordinator import (
     REBOOT_BLOCKS_KEY,
-    REBOOT_COMMAND,
-    REBOOT_COOLDOWN,
     WAS110Coordinator,
 )
+from custom_components.was110_8311.onu import REBOOT_COMMAND, REBOOT_COOLDOWN, OnuError
 
-COORDINATOR = "custom_components.was110_8311.coordinator"
+ONU = "custom_components.was110_8311.onu"
 ENTRY_DATA = {
     CONF_HOST: "192.168.11.1",
     CONF_USERNAME: "root",
@@ -145,7 +144,7 @@ class TestCoordinatorReboot:
         coordinator._connection = conn
         await coordinator._command_lock.acquire()
         with (
-            patch(f"{COORDINATOR}.REBOOT_WAIT_TIMEOUT", 0.02),
+            patch(f"{ONU}.REBOOT_WAIT_TIMEOUT", 0.02),
             pytest.raises(HomeAssistantError, match="no reboot was sent"),
         ):
             await coordinator.async_reboot()
@@ -180,7 +179,7 @@ class TestCoordinatorReboot:
             await connecting.wait()
             await coordinator.async_close()
             proceed.set()
-            with pytest.raises(UpdateFailed, match="shut down"):
+            with pytest.raises(OnuError, match="shut down"):
                 await poll
         conn.close.assert_called_once()
         conn.run.assert_not_called()
@@ -225,7 +224,7 @@ class TestCoordinatorReboot:
         conn = _connection(AsyncMock(side_effect=hang))
         coordinator._connection = conn
         with (
-            patch(f"{COORDINATOR}.COMMAND_TIMEOUT", 0.02),
+            patch(f"{ONU}.COMMAND_TIMEOUT", 0.02),
             pytest.raises(HomeAssistantError, match="may or may not"),
         ):
             await asyncio.wait_for(coordinator.async_reboot(), timeout=2)
@@ -369,7 +368,7 @@ async def test_restart_button_entity(
         hass.data[REBOOT_BLOCKS_KEY].clear()
         coordinator = entry.runtime_data
         await coordinator._command_lock.acquire()
-        with patch(f"{COORDINATOR}.REBOOT_WAIT_TIMEOUT", 0.2):
+        with patch(f"{ONU}.REBOOT_WAIT_TIMEOUT", 0.2):
             presses = [
                 hass.async_create_task(
                     hass.services.async_call(

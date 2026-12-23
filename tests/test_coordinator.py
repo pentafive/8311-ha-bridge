@@ -11,11 +11,8 @@ from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PORT, CONF_USERNAME
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
-from custom_components.was110_8311.coordinator import (
-    COMMAND_TIMEOUT,
-    WAS110Coordinator,
-    _shorten,
-)
+from custom_components.was110_8311.coordinator import WAS110Coordinator
+from custom_components.was110_8311.onu import COMMAND_TIMEOUT, OnuError, _shorten
 from custom_components.was110_8311.sensor import SENSOR_DESCRIPTIONS, WAS110Sensor
 
 
@@ -248,7 +245,7 @@ class TestCommandTimeout:
         coordinator._connection = mock_conn
 
         with patch(
-            "custom_components.was110_8311.coordinator.asyncio.wait_for",
+            "custom_components.was110_8311.onu.asyncio.wait_for",
             wraps=asyncio.wait_for,
         ) as mock_wait_for:
             assert await coordinator._async_run_command("test") == "ok"
@@ -377,7 +374,7 @@ class TestSSHConnectionLeak:
         first.is_closed.return_value = True  # closed cleanly, as a reboot does
         with patch("asyncssh.connect", AsyncMock(side_effect=OSError("down"))):
             for _ in range(3):
-                with pytest.raises(UpdateFailed):
+                with pytest.raises(OnuError):
                     await coordinator._async_run_command("x")
         assert coordinator._ssh_reconnections == 0
         with patch("asyncssh.connect", AsyncMock(side_effect=[second])):

@@ -1,5 +1,3 @@
-version: "3.8"
-
 services:
   8311-ha-bridge:
     container_name: 8311-ha-bridge
@@ -25,12 +23,7 @@ services:
       - SSH_TIMEOUT_SECONDS=${SSH_TIMEOUT_SECONDS}
       - DEBUG_MODE=${DEBUG_MODE}
       - TEST_MODE=${TEST_MODE}
-      - PING_ENABLED=${PING_ENABLED}
-      # Reconnection Delays
-      - RECONNECT_DELAY_1=${RECONNECT_DELAY_1}
-      - RECONNECT_DELAY_2=${RECONNECT_DELAY_2}
-      - RECONNECT_DELAY_3=${RECONNECT_DELAY_3}
-      - RECONNECT_DELAY_4=${RECONNECT_DELAY_4}
+      - RESTART_BUTTON_ENABLED=${RESTART_BUTTON_ENABLED:-False}
     volumes:
       - /etc/localtime:/etc/localtime:ro
       # Uncomment below to mount SSH keys if needed

@@ -8,6 +8,8 @@ Brief description of the changes.
 - [ ] Documentation update
 
 ## Testing
+- [ ] `pytest tests/` and `ruff check .` pass
+- [ ] Tested with the Home Assistant integration
 - [ ] Tested with Docker deployment
 - [ ] Tested with Python venv deployment
 - [ ] Verified sensors appear in Home Assistant

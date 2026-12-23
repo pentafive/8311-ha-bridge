@@ -1,2 +1,2 @@
+asyncssh>=2.21.0
 paho-mqtt>=2.0.0
-# No additional dependencies required!

@@ -1,1241 +1,665 @@
 #!/usr/bin/env python3
+"""8311 HA Bridge: reads an XGS-PON ONU over SSH and publishes it over MQTT.
 
+For Home Assistant setups that prefer a container to the integration. Both read
+the ONU through the same file, custom_components/was110_8311/onu.py, so they
+report the same. This script only adds MQTT.
 """
-8311 HA Bridge - WAS-110 XGS-PON ONU to Home Assistant MQTT Bridge
-Version: 2.1.0
-Author: pentafive
-Based on: Gemini session research + Claude architecture
+from __future__ import annotations
 
-Monitors BFW Solutions WAS-110 fiber optic statistics and publishes to Home Assistant
-"""
-
-import base64
+import asyncio
+import importlib.util
 import json
-import math
+import logging
 import os
-import re
-import subprocess
+import signal
 import sys
-import threading
 import time
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
 
 import paho.mqtt.client as mqtt
 
-# ==============================================================================
-# --- Configuration ---
-# ==============================================================================
-print("--- Loading Configuration ---")
+VERSION = "2.4.0"
 
-# --- WAS-110 Device Settings ---
-WAS_110_HOST = os.getenv("WAS_110_HOST", "192.168.11.1")
-WAS_110_USER = os.getenv("WAS_110_USER", "root")
-WAS_110_PASS = os.getenv("WAS_110_PASS", "")
-WAS_110_PORT = int(os.getenv("WAS_110_PORT", "22"))
+_LOGGER = logging.getLogger("8311-ha-bridge")
 
-# --- Home Assistant MQTT Broker Configuration ---
-HA_MQTT_BROKER = os.getenv("HA_MQTT_BROKER", "homeassistant.local")
-HA_MQTT_PORT = int(os.getenv("HA_MQTT_PORT", "1883"))
-HA_MQTT_USER = os.getenv("HA_MQTT_USER", "8311-ha-bridge")
-HA_MQTT_PASS = os.getenv("HA_MQTT_PASS")
-MQTT_CLIENT_ID = os.getenv("MQTT_CLIENT_ID", "8311-ha-bridge")
 
-# --- Script Operation Settings ---
-POLL_INTERVAL_SECONDS = int(os.getenv("POLL_INTERVAL_SECONDS", "60"))
-SSH_TIMEOUT_SECONDS = int(os.getenv("SSH_TIMEOUT_SECONDS", "10"))
-RECONNECT_DELAYS = [
-    int(os.getenv("RECONNECT_DELAY_1", "5")),
-    int(os.getenv("RECONNECT_DELAY_2", "10")),
-    int(os.getenv("RECONNECT_DELAY_3", "30")),
-    int(os.getenv("RECONNECT_DELAY_4", "60")),
-]
-HA_DISCOVERY_PREFIX = os.getenv("HA_DISCOVERY_PREFIX", "homeassistant")
-HA_ENTITY_BASE = os.getenv("HA_ENTITY_BASE", "8311")
-DEBUG_MODE = os.getenv("DEBUG_MODE", "False").lower() == "true"
-TEST_MODE = os.getenv("TEST_MODE", "False").lower() == "true"
-PING_ENABLED = os.getenv("PING_ENABLED", "False").lower() == "true"
-VERSION = os.getenv("VERSION", "2.1.0")
-AVAILABILITY_TOPIC = None  # Set after HA_ENTITY_BASE is loaded
+def _load_onu() -> Any:
+    """Load onu.py by path: the package around it needs Home Assistant."""
+    if sys.version_info < (3, 11):  # noqa: UP036 - people run this without Docker
+        sys.exit("8311 HA Bridge needs Python 3.11 or newer.")
+    path = Path(__file__).resolve().parent / "custom_components/was110_8311/onu.py"
+    spec = importlib.util.spec_from_file_location("onu", path)
+    if not path.is_file() or spec is None or spec.loader is None:
+        sys.exit(f"{path} is missing. Run the bridge from a full copy of the project.")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["onu"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+onu = _load_onu()
+
 
 # ==============================================================================
-# --- Global Variables ---
+# Settings
 # ==============================================================================
 
-ha_mqtt_client = None
-device_serial = "unknown"
-device_info = {}
-stop_event = threading.Event()
 
-# Statistics tracking
-stats = {
-    'start_time': time.time(),
-    'total_updates': 0,
-    'total_errors': 0,
-    'consecutive_errors': 0,
-    'ssh_reconnections': 0,
-    'last_error': None,
-    'last_error_time': None,
-    'update_durations': [],
-    'poll_results': []
-}
+def _text(name: str, default: str = "") -> str:
+    # docker compose passes a variable missing from .env as an empty string
+    return os.getenv(name) or default
 
-# ONU reboot detection
-previous_onu_uptime = None
-reboot_count = 0
-last_reboot_detected = None
 
-# PON State mapping
-PON_STATES = {
-    0: "O0 - Power-up state",
-    10: "O1 - Initial state",
-    11: "O1.1 - Off-sync state",
-    12: "O1.2 - Profile learning state",
-    20: "O2 - Stand-by state",
-    23: "O2.3 - Serial number state",
-    30: "O3 - Serial number state",
-    40: "O4 - Ranging state",
-    50: "O5 - Operation state",
-    51: "O5.1 - Associated state",
-    52: "O5.2 - Pending state",
-    60: "O6 - Intermittent LOS state",
-    70: "O7 - Emergency stop state",
-    71: "O7.1 - Emergency stop off-sync state",
-    72: "O7.2 - Emergency stop in-sync state",
-    81: "O8.1 - Downstream tuning off-sync state",
-    82: "O8.2 - Downstream tuning profile learning state",
-    90: "O9 - Upstream tuning state",
-}
-
-# ISP detection from GPON serial prefix
-# Reference: https://pon.wiki and https://hack-gpon.org/vendor/
-ISP_PREFIXES = {
-    # AT&T devices
-    "HUMA": "AT&T",  # Humax BGW320-500
-    "NOKA": "AT&T",  # Nokia BGW320-505
-    "COMM": "AT&T",  # CommScope BGW620-700
-    # Frontier devices
-    "FTRO": "Frontier",  # FOX222, FRX523
-    # Bell Canada
-    "ALCL": "Bell Canada",  # Nokia/Alcatel-Lucent
-    "SMBS": "Bell Canada",  # Sagemcom Giga Hub
-    # Other ISPs (extend as needed)
-    "HWTC": "Huawei ISP",
-    "ZTEG": "ZTE ISP",
-    "UBNT": "Ubiquiti",
-}
-
-# ==============================================================================
-# --- Helper Functions ---
-# ==============================================================================
-
-def debug_log(message):
-    """Print debug messages if DEBUG_MODE is enabled"""
-    if DEBUG_MODE:
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        print(f"[DEBUG {timestamp}] {message}")
-
-def sanitize_for_mqtt(text):
-    """Sanitize strings for MQTT topic/entity ID compatibility"""
-    if text is None:
-        return "unknown"
-    sanitized = str(text).replace(".", "_").replace("/", "_")
-    sanitized = sanitized.replace("#", "").replace("+", "")
-    sanitized = re.sub(r'[^a-zA-Z0-9_-]', '_', sanitized)
-    return sanitized.lower()
-
-def watts_to_dbm(mw):
-    """Convert milliwatts to dBm"""
-    if mw <= 0:
-        return -100.0
-    return round(10 * math.log10(mw), 2)
-
-def get_iso_timestamp():
-    """Get current timestamp in ISO 8601 format"""
-    return datetime.now(UTC).isoformat()
-
-def get_pon_state_name(state_code):
-    """Get human-readable PON state name"""
-    return PON_STATES.get(state_code, f"Unknown state {state_code}")
-
-def detect_isp_from_serial(gpon_serial):
-    """Detect ISP from GPON serial prefix"""
-    if not gpon_serial or len(gpon_serial) < 4:
-        return "Unknown"
-    prefix = gpon_serial[:4].upper()
-    return ISP_PREFIXES.get(prefix, "Unknown")
-
-# ==============================================================================
-# --- Data Parsing Functions ---
-# ==============================================================================
-
-def parse_eeprom51(raw_bytes):
-    """
-    Parse EEPROM51 for real-time optical diagnostics
-    Based on 8311.lua action_gpon_status function
-    """
-    metrics = {}
-
-    if len(raw_bytes) < 106:
-        debug_log(f"EEPROM51 too short: {len(raw_bytes)} bytes")
-        return metrics
-
+def _number(name: str, default: int, maximum: int = 86400) -> int:
+    value = _text(name, str(default))
     try:
-        # Optic Temperature (Bytes 96-97)
-        metrics['optic_temp'] = round(raw_bytes[96] + (raw_bytes[97] / 256.0), 2)
+        number = int(value)
+    except ValueError:
+        sys.exit(f"{name} must be a whole number, not {value!r}")
+    if not 1 <= number <= maximum:
+        sys.exit(f"{name} must be from 1 to {maximum}, not {number}")
+    return number
 
-        # Voltage (Bytes 98-99)
-        metrics['voltage'] = round(((raw_bytes[98] << 8) + raw_bytes[99]) / 10000.0, 3)
 
-        # TX Bias (Bytes 100-101)
-        metrics['tx_bias'] = round(((raw_bytes[100] << 8) + raw_bytes[101]) / 500.0, 2)
+def _switch(name: str) -> bool:
+    return _text(name).strip().lower() in ("true", "1", "yes", "on")
 
-        # TX Power (Bytes 102-103) -> mW
-        tx_mw = ((raw_bytes[102] << 8) + raw_bytes[103]) / 10000.0
-        metrics['tx_power_mw'] = round(tx_mw, 4)
-        metrics['tx_power_dbm'] = watts_to_dbm(tx_mw)
 
-        # RX Power (Bytes 104-105) -> mW
-        rx_mw = ((raw_bytes[104] << 8) + raw_bytes[105]) / 10000.0
-        metrics['rx_power_mw'] = round(rx_mw, 4)
-        metrics['rx_power_dbm'] = watts_to_dbm(rx_mw)
+@dataclass
+class Settings:
+    """Everything that can be set in .env."""
 
-        debug_log(f"EEPROM51 parsed: RX={metrics['rx_power_dbm']}dBm, TX={metrics['tx_power_dbm']}dBm, Temp={metrics['optic_temp']}°C")
+    onu_host: str
+    onu_port: int
+    onu_user: str
+    onu_password: str
+    mqtt_host: str
+    mqtt_port: int
+    mqtt_user: str
+    mqtt_password: str
+    mqtt_client_id: str
+    discovery_prefix: str
+    base_topic: str
+    interval: int
+    connect_timeout: int
+    restart_button: bool
+    debug: bool
+    test_mode: bool
 
-    except Exception as e:
-        debug_log(f"Error parsing EEPROM51: {e}")
-
-    return metrics
-
-def parse_eeprom50(raw_bytes):
-    """
-    Parse EEPROM50 for static device information
-    Based on 8311.lua action_gpon_status function
-    """
-    info = {}
-
-    if len(raw_bytes) < 60:
-        debug_log(f"EEPROM50 too short: {len(raw_bytes)} bytes")
-        return info
-
-    try:
-        # Vendor Name (Bytes 20-35)
-        info['vendor_name'] = raw_bytes[20:36].decode('ascii', errors='ignore').strip()
-
-        # Part Number (Bytes 40-55)
-        info['part_number'] = raw_bytes[40:56].decode('ascii', errors='ignore').strip()
-
-        # Revision (Bytes 56-59)
-        info['revision'] = raw_bytes[56:60].decode('ascii', errors='ignore').strip()
-
-        debug_log(f"EEPROM50 parsed: {info['vendor_name']} {info['part_number']} {info['revision']}")
-
-    except Exception as e:
-        debug_log(f"Error parsing EEPROM50: {e}")
-
-    return info
-
-def parse_pon_status(output):
-    """Parse PON state from 'pon psg' command output"""
-    state_match = re.search(r'current=(\d+)', output)
-    time_match = re.search(r'time_curr=(\d+)', output)
-
-    if state_match:
-        state_code = int(state_match.group(1))
-        time_in_state = int(time_match.group(1)) if time_match else 0
-
-        # Format duration as human-readable
-        hours = time_in_state // 3600
-        minutes = (time_in_state % 3600) // 60
-        seconds = time_in_state % 60
-        time_formatted = f"{hours}h {minutes}m {seconds}s" if hours > 0 else f"{minutes}m {seconds}s"
-
-        return {
-            'state_code': state_code,
-            'state_name': get_pon_state_name(state_code),
-            'link_up': state_code in [50, 51, 52],  # O5 states = operational
-            'time_in_state_seconds': time_in_state,
-            'time_in_state_formatted': time_formatted
-        }
-    return None
-
-# ==============================================================================
-# --- SSH Connection ---
-# ==============================================================================
-
-def check_host_reachable():
-    """
-    Checks if the WAS-110 host is reachable via ICMP ping.
-    This is useful because the device may respond to ping even when SSH is temporarily unresponsive.
-    Returns True if host responds to ping, False otherwise.
-    """
-    try:
-        # Use -c 1 for single ping, -W timeout in seconds
-        result = subprocess.run(
-            ["ping", "-c", "1", "-W", "2", WAS_110_HOST],
-            capture_output=True,
-            timeout=3
+    @classmethod
+    def from_env(cls) -> Settings:
+        """Read the environment."""
+        return cls(
+            onu_host=_text("WAS_110_HOST", "192.168.11.1"),
+            onu_port=_number("WAS_110_PORT", 22, 65535),
+            onu_user=_text("WAS_110_USER", "root"),
+            onu_password=_text("WAS_110_PASS"),
+            mqtt_host=_text("HA_MQTT_BROKER", "homeassistant.local"),
+            mqtt_port=_number("HA_MQTT_PORT", 1883, 65535),
+            mqtt_user=_text("HA_MQTT_USER", "8311-ha-bridge"),
+            mqtt_password=_text("HA_MQTT_PASS"),
+            mqtt_client_id=_text("MQTT_CLIENT_ID", "8311-ha-bridge"),
+            discovery_prefix=_text("HA_DISCOVERY_PREFIX", "homeassistant"),
+            base_topic=_text("HA_ENTITY_BASE", "8311"),
+            interval=_number("POLL_INTERVAL_SECONDS", 60),
+            connect_timeout=_number("SSH_TIMEOUT_SECONDS", 10),
+            restart_button=_switch("RESTART_BUTTON_ENABLED"),
+            debug=_switch("DEBUG_MODE"),
+            test_mode=_switch("TEST_MODE"),
         )
 
-        if result.returncode == 0:
-            debug_log(f"Host {WAS_110_HOST} is reachable via ping")
-            return True
-        else:
-            debug_log(f"Host {WAS_110_HOST} did not respond to ping")
-            return False
 
-    except subprocess.TimeoutExpired:
-        debug_log(f"Ping to {WAS_110_HOST} timed out")
-        return False
-    except Exception as e:
-        debug_log(f"Error checking host reachability: {e}")
-        return False
+# ==============================================================================
+# Entities
+# ==============================================================================
 
-def execute_ssh_command(command):
-    """
-    Executes a command on the remote device using the system's native 'ssh' command
-    via a subprocess. This method was chosen over the `paramiko` library after
-    extensive debugging revealed authentication issues between `paramiko` and the
-    Dropbear SSH server on the WAS-110 device.
 
-    The key findings were:
-    1. `paramiko`'s password authentication was rejected by the server.
-    2. `paramiko`'s public key authentication failed on an encrypted key.
-    3. The native `ssh` client connected successfully without a password, likely
-       using keyboard-interactive authentication.
+@dataclass(frozen=True)
+class Entity:
+    """One MQTT discovery entity."""
 
-    This `subprocess` approach leverages the known-working system `ssh` client,
-    ensuring reliable, non-interactive execution suitable for a container.
-    The `-o StrictHostKeyChecking=no` and `-o UserKnownHostsFile=/dev/null` options
-    are used to automatically handle host key verification without user prompts.
-    """
-    ssh_command = [
-        "ssh",
-        "-o", "StrictHostKeyChecking=no",
-        "-o", "UserKnownHostsFile=/dev/null",
-        "-o", "ConnectTimeout=" + str(SSH_TIMEOUT_SECONDS),
-        f"{WAS_110_USER}@{WAS_110_HOST}",
-        command
-    ]
+    key: str  # the reading in onu.py
+    name: str
+    icon: str
+    unit: str | None = None
+    device_class: str | None = None
+    state_class: str | None = None
+    diagnostic: bool = False
+    enabled: bool = True
+    # Topic and unique ID, where versions before 2.4.0 used another name.
+    # Changing one would give existing users a second entity without history.
+    old_id: str | None = None
+    # About the bridge rather than the ONU: stays available when the ONU is gone
+    bridge: bool = False
+    binary: bool = False
+    precision: int | None = None  # decimals that Home Assistant shows
 
-    try:
-        debug_log(f"Executing SSH command: {' '.join(ssh_command)}")
-        result = subprocess.run(
-            ssh_command,
-            capture_output=True,
-            timeout=SSH_TIMEOUT_SECONDS
+    @property
+    def id(self) -> str:
+        """Return the name used in topics and unique IDs."""
+        return self.old_id or self.key
+
+    @property
+    def component(self) -> str:
+        """Return the kind of Home Assistant entity."""
+        return "binary_sensor" if self.binary else "sensor"
+
+
+MEASUREMENT = "measurement"
+TOTAL = "total_increasing"
+
+ENTITIES = (
+    # Optical
+    Entity("rx_power_dbm", "RX Power", "mdi:access-point", "dBm", "signal_strength", MEASUREMENT),
+    Entity("rx_power_mw", "RX Power (mW)", "mdi:access-point", "mW", "power", MEASUREMENT, precision=4),
+    Entity("tx_power_dbm", "TX Power", "mdi:access-point", "dBm", "signal_strength", MEASUREMENT),
+    Entity("tx_power_mw", "TX Power (mW)", "mdi:access-point", "mW", "power", MEASUREMENT, precision=2),
+    Entity("voltage", "Voltage", "mdi:flash", "V", "voltage", MEASUREMENT),
+    Entity("tx_bias_current", "TX Bias Current", "mdi:current-ac", "mA", "current", MEASUREMENT, old_id="tx_bias"),
+    # Temperature
+    Entity("optic_temperature", "Optic Temperature", "mdi:thermometer", "°C", "temperature", MEASUREMENT),
+    Entity("cpu0_temperature", "CPU0 Temperature", "mdi:chip", "°C", "temperature", MEASUREMENT),
+    Entity("cpu1_temperature", "CPU1 Temperature", "mdi:chip", "°C", "temperature", MEASUREMENT),
+    # Status
+    Entity("pon_link", "PON Link", "mdi:wan", device_class="connectivity", binary=True, old_id="pon_link_status"),
+    Entity("ssh_connected", "SSH Connection", "mdi:lan-connect", device_class="connectivity", binary=True, old_id="ssh_connection_status", bridge=True),
+    Entity("pon_alarms_active", "PON Alarms", "mdi:alert-octagon", device_class="problem", binary=True, diagnostic=True),
+    Entity("optical_warning", "Optical Warning", "mdi:laser-pointer", device_class="problem", binary=True, diagnostic=True),
+    Entity("ethernet_speed", "Ethernet Speed", "mdi:ethernet", "Mbps", None, MEASUREMENT),
+    # Device
+    Entity("vendor", "Vendor", "mdi:factory", old_id="vendor_name"),
+    Entity("part_number", "Part Number", "mdi:barcode"),
+    Entity("hardware_revision", "Hardware Revision", "mdi:chip"),
+    Entity("pon_mode", "PON Mode", "mdi:wan"),
+    Entity("firmware_bank", "Active Firmware Bank", "mdi:memory"),
+    Entity("firmware_version", "Firmware Version", "mdi:package-variant-closed", diagnostic=True),
+    Entity("standby_firmware_version", "Standby Firmware Version", "mdi:package-variant", diagnostic=True),
+    Entity("isp", "ISP", "mdi:web"),
+    Entity("gpon_serial", "GPON Serial", "mdi:identifier", diagnostic=True, enabled=False),
+    Entity("module_type", "Module Type", "mdi:chip", diagnostic=True),
+    Entity("pon_vendor_id", "PON Vendor ID", "mdi:identifier", diagnostic=True),
+    Entity("olt_vendor", "OLT Vendor", "mdi:server-network", diagnostic=True),
+    # System
+    Entity("onu_uptime", "ONU Uptime", "mdi:timer-outline", "s", "duration", TOTAL, diagnostic=True),
+    Entity("memory_percent", "Memory Usage", "mdi:memory", "%", None, MEASUREMENT, diagnostic=True),
+    Entity("memory_used", "Memory Used", "mdi:memory", "kB", None, MEASUREMENT, diagnostic=True),
+    Entity("cpu_load_1m", "CPU Load (1m)", "mdi:cpu-64-bit", None, None, MEASUREMENT, diagnostic=True),
+    Entity("cpu_load_5m", "CPU Load (5m)", "mdi:cpu-64-bit", None, None, MEASUREMENT, diagnostic=True),
+    Entity("cpu_load_15m", "CPU Load (15m)", "mdi:cpu-64-bit", None, None, MEASUREMENT, diagnostic=True),
+    # PON
+    Entity("pon_state_name", "PON State", "mdi:state-machine"),
+    Entity("pon_previous_state", "PON Previous State", "mdi:history", diagnostic=True),
+    Entity("pon_time_in_state", "PON Time in State", "mdi:timer", "s", "duration", MEASUREMENT, diagnostic=True),
+    Entity("pon_link_drops", "PON Link Drops", "mdi:connection", None, None, TOTAL, diagnostic=True),
+    Entity("gtc_bip_errors", "GTC BIP Errors", "mdi:alert-circle-outline", None, None, TOTAL, diagnostic=True),
+    Entity("gtc_fec_corrected", "GTC FEC Corrected", "mdi:check-circle-outline", None, None, TOTAL, diagnostic=True),
+    Entity("gtc_fec_uncorrected", "GTC FEC Uncorrected", "mdi:close-circle-outline", None, None, TOTAL, diagnostic=True),
+    Entity("gtc_lods_events", "GTC LODS Events", "mdi:signal-off", None, None, TOTAL, diagnostic=True),
+    Entity("gem_downstream_bytes", "GEM Downstream", "mdi:arrow-down-bold", "B", "data_size", TOTAL, diagnostic=True),
+    Entity("gem_upstream_bytes", "GEM Upstream", "mdi:arrow-up-bold", "B", "data_size", TOTAL, diagnostic=True),
+    Entity("gem_key_errors", "GEM Key Errors", "mdi:key-alert", None, None, TOTAL, diagnostic=True),
+    # Health
+    Entity("consecutive_errors", "Consecutive Errors", "mdi:alert-circle", None, None, MEASUREMENT, diagnostic=True, bridge=True),
+    Entity("ssh_reconnections", "SSH Reconnections", "mdi:refresh", None, None, TOTAL, diagnostic=True, bridge=True),
+    Entity("error_rate", "Error Rate", "mdi:chart-line", "%", None, MEASUREMENT, diagnostic=True, bridge=True),
+    Entity("total_updates", "Total Updates", "mdi:counter", None, None, TOTAL, diagnostic=True, bridge=True),
+    Entity("availability_pct", "Availability", "mdi:percent-circle", "%", None, MEASUREMENT, diagnostic=True, bridge=True),
+    Entity("onu_reboot_count", "ONU Reboot Count", "mdi:restart", None, None, TOTAL, diagnostic=True),
+    Entity("last_reboot_detected", "Last Reboot Detected", "mdi:restart-alert", None, "timestamp", diagnostic=True),
+    Entity("bridge_uptime", "Bridge Uptime", "mdi:timer-outline", "s", "duration", TOTAL, bridge=True),
+)
+
+# After this many polls without a part number, stop waiting for it. The device is
+# named after it, so publishing too early would create a second device.
+IDENTITY_POLLS = 3
+
+# Home Assistant needs a moment to subscribe to entities it just heard of, and
+# misses states sent before that. They are sent once more after this many seconds.
+REPEAT_AFTER = 5
+
+
+def clean(text: str) -> str:
+    """Make text safe for topics and unique IDs."""
+    text = text.replace("#", "").replace("+", "")
+    return "".join(
+        c if (c.isascii() and c.isalnum()) or c in "_-" else "_" for c in text
+    ).lower()
+
+
+def duration(seconds: int) -> str:
+    """Format a duration for people."""
+    days, rest = divmod(seconds, 86400)
+    hours, rest = divmod(rest, 3600)
+    parts = (f"{days}d" if days else "", f"{hours}h" if days or hours else "")
+    return " ".join([*filter(None, parts), f"{rest // 60}m", f"{rest % 60}s"])
+
+
+# ==============================================================================
+# The bridge
+# ==============================================================================
+
+
+class Bridge:
+    """Polls the ONU and keeps Home Assistant up to date over MQTT."""
+
+    def __init__(self, settings: Settings) -> None:
+        """Prepare the bridge. Nothing is opened yet."""
+        self.settings = settings
+        self.onu = onu.OnuClient(
+            settings.onu_host,
+            settings.onu_port,
+            settings.onu_user,
+            settings.onu_password,
         )
+        self.onu.connect_timeout = settings.connect_timeout
+        self.started = time.monotonic()
+        self.last_error: str | None = None
+        self.last_error_time: str | None = None
+        self.data: dict[str, Any] = {}
+        self.onu_available: bool | None = None
+        self.device_id: str | None = None
+        self.device_name = ""
+        self._announced: dict[str, Any] | None = None
+        self._stop = asyncio.Event()
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._repeat: asyncio.TimerHandle | None = None
+        base = settings.base_topic
+        self.status_topic = f"{base}/bridge/status"
 
-        if result.returncode == 0:
-            return result.stdout
-        else:
-            error_message = result.stderr.decode('utf-8', errors='ignore').strip()
-            print(f"✗ SSH command failed with return code {result.returncode}: {error_message}")
-            stats['total_errors'] += 1
-            stats['consecutive_errors'] += 1
-            stats['last_error'] = f"SSH command failed: {error_message}"
-            stats['last_error_time'] = get_iso_timestamp()
-            return None
+        self.mqtt = mqtt.Client(
+            callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
+            # a test must not push out a running bridge, which has the same ID
+            client_id=settings.mqtt_client_id + ("-test" if settings.test_mode else ""),
+        )
+        if not settings.test_mode:  # it would mark a running bridge as offline
+            self.mqtt.will_set(self.status_topic, "offline", qos=1, retain=True)
+        if settings.mqtt_user and settings.mqtt_password:
+            self.mqtt.username_pw_set(settings.mqtt_user, settings.mqtt_password)
+        self.mqtt.on_connect = self._on_connect
+        self.mqtt.on_disconnect = self._on_disconnect
+        self.mqtt.on_message = self._on_message
 
-    except subprocess.TimeoutExpired:
-        error_message = f"SSH command timed out after {SSH_TIMEOUT_SECONDS} seconds."
-        print(f"✗ {error_message}")
-        stats['total_errors'] += 1
-        stats['consecutive_errors'] += 1
-        stats['last_error'] = error_message
-        stats['last_error_time'] = get_iso_timestamp()
-        return None
-    except Exception as e:
-        error_message = f"SSH subprocess execution failed: {e}"
-        print(f"✗ {error_message}")
-        stats['total_errors'] += 1
-        stats['consecutive_errors'] += 1
-        stats['last_error'] = error_message
-        stats['last_error_time'] = get_iso_timestamp()
-        return None
+    # --- MQTT -----------------------------------------------------------------
 
-def connect_ssh():
-    """
-    Tests the SSH connection by first checking host reachability via ping (if enabled),
-    then executing a simple 'echo' command via SSH.
-    Returns True if successful, False otherwise.
-    """
-    print(f"Connecting to WAS-110 at {WAS_110_HOST}...")
+    @property
+    def onu_topic(self) -> str:
+        """Topic that says whether the ONU answers."""
+        return f"{self.settings.base_topic}/{self.device_id}/status"
 
-    # First check if host is reachable via ping (only if ping is enabled)
-    if PING_ENABLED:
-        if not check_host_reachable():
-            print(f"✗ Host {WAS_110_HOST} is not responding to ping")
-            if not TEST_MODE:
-                publish_binary_sensor_state("ssh_connection_status", False)
-            return False
-        print("✓ Host is reachable, attempting SSH connection...")
-    else:
-        debug_log("Ping check disabled, proceeding directly to SSH")
+    @property
+    def restart_topic(self) -> str:
+        """Topic of the Restart button."""
+        return f"{self.settings.base_topic}/button/{self.device_id}/restart/press"
 
-    # Now try SSH connection
-    if execute_ssh_command("echo 'SSH connection successful'") is not None:
-        print("✓ SSH connection appears to be working.")
-        if not TEST_MODE:
-            publish_binary_sensor_state("ssh_connection_status", True)
-        return True
-    else:
-        print("✗ SSH connection test failed (but host responds to ping).")
-        if not TEST_MODE:
-            publish_binary_sensor_state("ssh_connection_status", False)
-        return False
+    def _on_connect(self, client, _userdata, _flags, reason, _properties) -> None:
+        """Handle a connection, the first or a later one. Runs in MQTT's thread."""
+        if reason.is_failure:
+            _LOGGER.error("The MQTT broker refused the connection: %s", reason)
+            return
+        _LOGGER.info("Connected to MQTT broker %s", self.settings.mqtt_host)
+        client.subscribe(f"{self.settings.discovery_prefix}/status", qos=1)
+        self._from_mqtt(self._refresh)
 
-# ==============================================================================
-# --- MQTT Connection ---
-# ==============================================================================
+    def _on_disconnect(self, _client, _userdata, _flags, reason, _properties) -> None:
+        if reason.is_failure:
+            _LOGGER.warning("Lost the MQTT broker (%s), reconnecting", reason)
 
-def on_connect_ha(client, userdata, flags, rc, properties=None):  # noqa: ARG001
-    """Callback when connected to Home Assistant MQTT broker."""
-    if rc == 0:
-        print("✓ Connected to Home Assistant MQTT broker")
-    else:
-        print(f"✗ Failed to connect to MQTT broker, return code {rc}")
+    def _on_message(self, _client, _userdata, message) -> None:
+        """Handle a message. Runs in MQTT's thread."""
+        if message.topic == f"{self.settings.discovery_prefix}/status":
+            if message.payload == b"online":
+                self._from_mqtt(self._refresh)
+        elif self.device_id and message.topic == self.restart_topic:
+            if message.retain:
+                # Kept by the broker from some earlier time. Acting on it would
+                # reboot the ONU each time the bridge connects.
+                _LOGGER.warning("Ignored a retained restart command")
+            elif message.payload == b"PRESS":
+                self._from_mqtt(self._restart_pressed)
 
+    def _from_mqtt(self, callback) -> None:
+        """Run a callback in the bridge's own thread."""
+        if self._loop and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(callback)
 
-def on_disconnect_ha(client, userdata, flags, rc, properties=None):  # noqa: ARG001
-    """Callback when disconnected from HA MQTT broker."""
-    if rc != 0:
-        print(f"⚠ Unexpected MQTT disconnect, return code {rc}")
-
-def connect_mqtt():
-    """Connect to Home Assistant MQTT broker"""
-    global ha_mqtt_client, AVAILABILITY_TOPIC
-
-    AVAILABILITY_TOPIC = f"{HA_ENTITY_BASE}/bridge/status"
-    print(f"Connecting to MQTT broker at {HA_MQTT_BROKER}:{HA_MQTT_PORT}...")
-
-    ha_mqtt_client = mqtt.Client(
-        callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
-        client_id=MQTT_CLIENT_ID
-    )
-
-    ha_mqtt_client.on_connect = on_connect_ha
-    ha_mqtt_client.on_disconnect = on_disconnect_ha
-
-    # Set Last Will and Testament for instant unavailability on crash
-    ha_mqtt_client.will_set(AVAILABILITY_TOPIC, "offline", qos=1, retain=True)
-
-    if HA_MQTT_USER and HA_MQTT_PASS:
-        ha_mqtt_client.username_pw_set(HA_MQTT_USER, HA_MQTT_PASS)
-
-    try:
-        ha_mqtt_client.connect(HA_MQTT_BROKER, HA_MQTT_PORT, 60)
-        ha_mqtt_client.loop_start()
-
-        # Wait for connection to be established
-        timeout = 10  # seconds
-        start_time = time.time()
-        while not ha_mqtt_client.is_connected() and (time.time() - start_time) < timeout:
-            time.sleep(0.1)
-
-        if not ha_mqtt_client.is_connected():
-            print("✗ MQTT connection timeout")
-            return False
-
-        # Publish online status
-        publish_mqtt(AVAILABILITY_TOPIC, "online", retain=True, qos=1)
-        return True
-    except Exception as e:
-        print(f"✗ MQTT connection failed: {e}")
-        return False
-
-def publish_mqtt(topic, payload, retain=False, qos=0):
-    """Publish message to MQTT broker"""
-    global ha_mqtt_client
-
-    if ha_mqtt_client is None:
-        return False
-
-    try:
+    def _publish(self, topic: str, payload: Any, *, retain: bool = False) -> None:
         if isinstance(payload, dict):
             payload = json.dumps(payload)
+        # QoS 0: with 1, messages cut off by a disconnect are sent again after it,
+        # old readings included. A new connection publishes everything anyway.
+        self.mqtt.publish(topic, payload, qos=0, retain=retain)
 
-        result = ha_mqtt_client.publish(topic, payload, qos=qos, retain=retain)
+    # --- Discovery ------------------------------------------------------------
 
-        if result.rc == mqtt.MQTT_ERR_SUCCESS:
-            debug_log(f"Published to {topic}: {len(str(payload))} bytes")
+    def _identify(self) -> bool:
+        """Name the device once its part number is known. Returns if it is."""
+        if self.device_id:
             return True
-        else:
-            print(f"✗ MQTT publish failed to {topic}, rc={result.rc}")
+        part = self.onu.device_info.get("part_number")
+        if not part and self.onu._total_updates < IDENTITY_POLLS:
             return False
-
-    except Exception as e:
-        print(f"✗ MQTT publish exception: {e}")
-        return False
-
-# ==============================================================================
-# --- Home Assistant Discovery ---
-# ==============================================================================
-
-def get_device_config():
-    """Generate device configuration for MQTT discovery"""
-    global device_serial, device_info
-
-    device_id = f"8311_onu_{sanitize_for_mqtt(device_serial)}"
-
-    sw_version = "8311 Community"
-    if 'firmware_bank' in device_info:
-        sw_version += f" (Bank {device_info['firmware_bank']})"
-
-    return {
-        "identifiers": [device_id],
-        "name": f"8311 ONU ({device_serial})",
-        "manufacturer": device_info.get('vendor_name', 'BFW Solutions'),
-        "model": device_info.get('part_number', 'WAS-110'),
-        "sw_version": sw_version,
-        "via_device": "8311-ha-bridge",
-        "configuration_url": f"https://{WAS_110_HOST}"
-    }
-
-def publish_sensor_discovery(sensor_id, sensor_name, unit=None, device_class=None, icon=None, state_class=None, entity_category=None, enabled_by_default=True):
-    """Publish MQTT discovery config for a sensor"""
-    device_id = f"8311_onu_{sanitize_for_mqtt(device_serial)}"
-    unique_id = f"{device_id}_{sensor_id}"
-
-    config = {
-        "name": sensor_name,
-        "unique_id": unique_id,
-        "state_topic": f"{HA_ENTITY_BASE}/sensor/{device_id}/{sensor_id}/state",
-        "json_attributes_topic": f"{HA_ENTITY_BASE}/sensor/{device_id}/{sensor_id}/attributes",
-        "device": get_device_config()
-    }
-
-    if unit:
-        config["unit_of_measurement"] = unit
-    if device_class:
-        config["device_class"] = device_class
-    if icon:
-        config["icon"] = icon
-    if state_class:
-        config["state_class"] = state_class
-    if entity_category:
-        config["entity_category"] = entity_category
-    if not enabled_by_default:
-        config["enabled_by_default"] = False
-    if AVAILABILITY_TOPIC:
-        config["availability"] = [{"topic": AVAILABILITY_TOPIC, "payload_available": "online", "payload_not_available": "offline"}]
-
-    discovery_topic = f"{HA_DISCOVERY_PREFIX}/sensor/{device_id}/{sensor_id}/config"
-    publish_mqtt(discovery_topic, config, retain=True, qos=1)
-    time.sleep(0.05)
-
-def publish_binary_sensor_discovery(sensor_id, sensor_name, device_class=None, icon=None):
-    """Publish MQTT discovery config for a binary sensor"""
-    device_id = f"8311_onu_{sanitize_for_mqtt(device_serial)}"
-    unique_id = f"{device_id}_{sensor_id}"
-
-    config = {
-        "name": sensor_name,
-        "unique_id": unique_id,
-        "state_topic": f"{HA_ENTITY_BASE}/binary_sensor/{device_id}/{sensor_id}/state",
-        "json_attributes_topic": f"{HA_ENTITY_BASE}/binary_sensor/{device_id}/{sensor_id}/attributes",
-        "payload_on": "ON",
-        "payload_off": "OFF",
-        "device": get_device_config()
-    }
-
-    if device_class:
-        config["device_class"] = device_class
-    if icon:
-        config["icon"] = icon
-    if AVAILABILITY_TOPIC:
-        config["availability"] = [{"topic": AVAILABILITY_TOPIC, "payload_available": "online", "payload_not_available": "offline"}]
-
-    discovery_topic = f"{HA_DISCOVERY_PREFIX}/binary_sensor/{device_id}/{sensor_id}/config"
-    publish_mqtt(discovery_topic, config, retain=True, qos=1)
-    time.sleep(0.05)
-
-# ==============================================================================
-# --- Sensor Publishing ---
-# ==============================================================================
-
-def publish_sensor_state(sensor_id, value, attributes=None):
-    """Publish sensor state and attributes"""
-    device_id = f"8311_onu_{sanitize_for_mqtt(device_serial)}"
-
-    state_topic = f"{HA_ENTITY_BASE}/sensor/{device_id}/{sensor_id}/state"
-    publish_mqtt(state_topic, str(value), qos=1)
-
-    if attributes:
-        attr_topic = f"{HA_ENTITY_BASE}/sensor/{device_id}/{sensor_id}/attributes"
-        publish_mqtt(attr_topic, attributes, qos=1)
-
-def publish_binary_sensor_state(sensor_id, value, attributes=None):
-    """Publish binary sensor state and attributes"""
-    device_id = f"8311_onu_{sanitize_for_mqtt(device_serial)}"
-
-    state_topic = f"{HA_ENTITY_BASE}/binary_sensor/{device_id}/{sensor_id}/state"
-    publish_mqtt(state_topic, "ON" if value else "OFF", qos=1)
-
-    if attributes:
-        attr_topic = f"{HA_ENTITY_BASE}/binary_sensor/{device_id}/{sensor_id}/attributes"
-        publish_mqtt(attr_topic, attributes, qos=1)
-
-# ==============================================================================
-# --- Data Collection ---
-# ==============================================================================
-
-def collect_device_info():
-    """
-    Collect static device information (run once at startup)
-
-    Uses a single SSH session with combined commands to avoid rate limiting.
-    """
-    global device_info, device_serial
-
-    print("\n📋 Collecting device information...")
-
-    try:
-        # Execute all commands in a single SSH session
-        # Commands match HACS coordinator for compatibility
-        combined_command = (
-            "cat /sys/class/pon_mbox/pon_mbox0/device/eeprom50 2>/dev/null | base64 && "
-            "echo '===DELIMITER===' && "
-            "uci get gpon.ponip.pon_mode 2>/dev/null || echo unknown && "
-            "echo '===DELIMITER===' && "
-            ". /lib/8311.sh 2>/dev/null && active_fwbank 2>/dev/null || echo unknown && "
-            "echo '===DELIMITER===' && "
-            "uci get gpon.ploam.nSerial 2>/dev/null || echo unknown && "
-            "echo '===DELIMITER===' && "
-            ". /lib/8311.sh 2>/dev/null && get_8311_module_type 2>/dev/null || echo unknown && "
-            "echo '===DELIMITER===' && "
-            ". /lib/8311.sh 2>/dev/null && get_8311_vendor_id 2>/dev/null || echo unknown"
-        )
-
-        combined_output = execute_ssh_command(combined_command)
-
-        if not combined_output:
-            print("⚠ Could not retrieve device info via SSH")
-            return False
-
-        # Split output by delimiter
-        outputs = combined_output.decode('utf-8', errors='ignore').split('===DELIMITER===')
-
-        if len(outputs) < 3:
-            print(f"⚠ Expected at least 3 output sections, got {len(outputs)}")
-            return False
-
-        # Part 1: Get EEPROM50 data
-        eep50_b64_raw = outputs[0].strip()
-        if eep50_b64_raw:
-            try:
-                eep50_bytes = base64.b64decode(eep50_b64_raw)
-                eep50_data = parse_eeprom50(eep50_bytes)
-                device_info.update(eep50_data)
-            except Exception as e:
-                print(f"⚠ Could not parse EEPROM50: {e}")
-        else:
-            print("⚠ Could not retrieve EEPROM50 info.")
-
-        # Part 2: Get PON mode
-        pon_mode_raw = outputs[1].strip().upper()
-        if pon_mode_raw and pon_mode_raw != 'UNKNOWN':
-            if 'PON' in pon_mode_raw:
-                pon_mode_raw = pon_mode_raw.replace('PON', '-PON')
-            device_info['pon_mode'] = pon_mode_raw
-        else:
-            device_info['pon_mode'] = 'Unknown'
-
-        # Part 3: Get active firmware bank
-        fw_bank_raw = outputs[2].strip()
-        if fw_bank_raw and fw_bank_raw.lower() != 'unknown':
-            device_info['firmware_bank'] = fw_bank_raw
-        else:
-            device_info['firmware_bank'] = 'Unknown'
-
-        # Part 4: Get GPON serial (spoofed ISP serial)
-        if len(outputs) > 3:
-            gpon_sn_raw = outputs[3].strip()
-            if gpon_sn_raw and gpon_sn_raw.lower() != 'unknown':
-                device_info['gpon_serial'] = gpon_sn_raw
-                device_info['isp'] = detect_isp_from_serial(gpon_sn_raw)
-            else:
-                device_info['gpon_serial'] = 'Unknown'
-                device_info['isp'] = 'Unknown'
-
-        # Part 5: Get module type
-        if len(outputs) > 4:
-            module_type_raw = outputs[4].strip()
-            if module_type_raw and module_type_raw.lower() != 'unknown':
-                device_info['module_type'] = module_type_raw
-            else:
-                device_info['module_type'] = 'Unknown'
-
-        # Part 6: Get PON vendor ID
-        if len(outputs) > 5:
-            vendor_id_raw = outputs[5].strip()
-            if vendor_id_raw and vendor_id_raw.lower() != 'unknown':
-                device_info['pon_vendor_id'] = vendor_id_raw
-            else:
-                device_info['pon_vendor_id'] = 'Unknown'
-
-        # Set device serial (use part number + last 4 of vendor name as fallback)
-        device_serial = f"WAS110_{device_info.get('part_number', 'unknown')[:6]}"
-
-        print(f"✓ Device: {device_info.get('vendor_name')} {device_info.get('part_number')} Rev {device_info.get('revision')}")
-        print(f"✓ PON Mode: {device_info.get('pon_mode')}, Firmware: Bank {device_info.get('firmware_bank')}")
-        print(f"✓ ISP: {device_info.get('isp')}, Module: {device_info.get('module_type')}")
-
+        # The same name as in earlier versions, so entities keep their history
+        serial = f"WAS110_{(part or 'unknown')[:6]}"
+        self.device_name = f"8311 ONU ({serial})"
+        self.device_id = f"8311_onu_{clean(serial)}"
         return True
 
-    except Exception as e:
-        print(f"✗ Error parsing device info: {e}")
-        return False
+    def _device(self) -> dict[str, Any]:
+        info = self.onu.device_info
+        device = {
+            "identifiers": [self.device_id],
+            "name": self.device_name,
+            "manufacturer": info.get("vendor") or "8311 Community",
+            "model": info.get("part_number") or "XGS-PON ONU",
+            "sw_version": info.get("firmware_version"),
+            "hw_version": info.get("hardware_revision"),
+            "configuration_url": f"https://{self.settings.onu_host}",
+        }
+        return {key: value for key, value in device.items() if value}
 
-def collect_metrics():
-    """
-    Collect all real-time metrics from WAS-110
+    def _state_topic(self, entity: Entity) -> str:
+        base = self.settings.base_topic
+        return f"{base}/{entity.component}/{self.device_id}/{entity.id}"
 
-    Uses a single SSH session with multiple commands to avoid rate limiting.
-    Commands are separated by echo statements to create delimiters for parsing.
-    """
-    start_time = time.time()
-    metrics = {}
+    def _config(self, entity: Entity) -> dict[str, Any]:
+        """Return the discovery message of one entity."""
+        availability = [{"topic": self.status_topic}]
+        if not entity.bridge:
+            availability.append({"topic": self.onu_topic})
+        topic = self._state_topic(entity)
+        config = {
+            "name": entity.name,
+            "unique_id": f"{self.device_id}_{entity.id}",
+            "state_topic": f"{topic}/state",
+            "json_attributes_topic": f"{topic}/attributes",
+            "availability": availability,
+            "availability_mode": "all",
+            "icon": entity.icon,
+            "unit_of_measurement": entity.unit,
+            "suggested_display_precision": entity.precision,
+            "device_class": entity.device_class,
+            "state_class": entity.state_class,
+            "entity_category": "diagnostic" if entity.diagnostic else None,
+            "enabled_by_default": None if entity.enabled else False,
+            "device": self._device(),
+        }
+        return {key: value for key, value in config.items() if value is not None}
 
-    try:
-        # Execute all commands in a single SSH session to avoid rate limiting
-        # Commands match HACS coordinator for compatibility
-        combined_command = (
-            "cat /sys/class/pon_mbox/pon_mbox0/device/eeprom51 2>/dev/null | base64 && "
-            "echo '===DELIMITER===' && "
-            "cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null && "
-            "echo '===DELIMITER===' && "
-            "cat /sys/class/thermal/thermal_zone1/temp 2>/dev/null && "
-            "echo '===DELIMITER===' && "
-            "cat /sys/class/net/eth0_0/speed 2>/dev/null && "
-            "echo '===DELIMITER===' && "
-            "pon psg 2>/dev/null && "
-            "echo '===DELIMITER===' && "
-            "cat /proc/uptime 2>/dev/null && "
-            "echo '===DELIMITER===' && "
-            "free 2>/dev/null | grep Mem && "
-            "echo '===DELIMITER===' && "
-            "pon gtc_counters_get 2>/dev/null"
+    def _announce(self) -> None:
+        """Publish discovery, unless nothing changed since the last time."""
+        assert self._loop
+        device = self._device()
+        if self._announced == device:
+            return
+        prefix = self.settings.discovery_prefix
+        for entity in ENTITIES:
+            topic = f"{prefix}/{entity.component}/{self.device_id}/{entity.id}/config"
+            self._publish(topic, self._config(entity), retain=True)
+
+        button: Any = ""  # an empty message removes a button enabled earlier
+        if self.settings.restart_button:
+            self.mqtt.subscribe(self.restart_topic, qos=0)
+            button = {
+                "name": "Restart",
+                "unique_id": f"{self.device_id}_restart",
+                "command_topic": self.restart_topic,
+                "payload_press": "PRESS",
+                "device_class": "restart",
+                "entity_category": "config",
+                # stays usable when the ONU does not answer polls
+                "availability": [{"topic": self.status_topic}],
+                "device": device,
+            }
+        self._publish(
+            f"{prefix}/button/{self.device_id}/restart/config", button, retain=True
         )
+        self._announced = device
+        if self._repeat:
+            self._repeat.cancel()
+        self._repeat = self._loop.call_later(REPEAT_AFTER, self._publish_states)
 
-        combined_output = execute_ssh_command(combined_command)
+    # --- States ---------------------------------------------------------------
 
-        if not combined_output:
-            debug_log("Combined SSH command failed")
-            return None
-
-        # Split output by delimiter
-        outputs = combined_output.decode('utf-8', errors='ignore').split('===DELIMITER===')
-
-        if len(outputs) < 5:
-            debug_log(f"Expected at least 5 output sections, got {len(outputs)}")
-            return None
-
-        # 1. Parse EEPROM51 (optical metrics)
-        eep51_b64_raw = outputs[0].strip()
-        if eep51_b64_raw:
-            try:
-                eep51_bytes = base64.b64decode(eep51_b64_raw)
-                optical_metrics = parse_eeprom51(eep51_bytes)
-                metrics.update(optical_metrics)
-            except Exception as e:
-                debug_log(f"Error parsing EEPROM51: {e}")
-
-        # 2. Parse CPU0 temp
-        cpu0_temp_raw = outputs[1].strip()
-        if cpu0_temp_raw:
-            try:
-                metrics['cpu0_temp'] = round(int(cpu0_temp_raw) / 1000.0, 1)
-            except (ValueError, TypeError):
-                debug_log("Could not parse CPU0 temp")
-
-        # 3. Parse CPU1 temp
-        cpu1_temp_raw = outputs[2].strip()
-        if cpu1_temp_raw:
-            try:
-                metrics['cpu1_temp'] = round(int(cpu1_temp_raw) / 1000.0, 1)
-            except (ValueError, TypeError):
-                debug_log("Could not parse CPU1 temp")
-
-        # 4. Parse ethernet speed
-        eth_speed_raw = outputs[3].strip()
-        if eth_speed_raw:
-            try:
-                metrics['eth_speed'] = int(eth_speed_raw)
-            except (ValueError, TypeError):
-                debug_log("Could not parse eth speed")
-
-        # 5. Parse PON status
-        pon_status_raw = outputs[4].strip()
-        if pon_status_raw:
-            pon_status = parse_pon_status(pon_status_raw)
-            if pon_status:
-                metrics['pon_status'] = pon_status
-
-        # 6. Parse ONU uptime
-        if len(outputs) > 5:
-            uptime_raw = outputs[5].strip()
-            if uptime_raw:
-                try:
-                    uptime_seconds = int(float(uptime_raw.split()[0]))
-                    metrics['onu_uptime'] = uptime_seconds
-                except (ValueError, IndexError):
-                    debug_log("Could not parse ONU uptime")
-
-        # 7. Parse memory info (from 'free | grep Mem')
-        # Format: Mem:  total  used  free  shared  buff/cache  available
-        if len(outputs) > 6:
-            meminfo_raw = outputs[6].strip()
-            if meminfo_raw:
-                try:
-                    parts = meminfo_raw.split()
-                    # parts[0] = "Mem:", parts[1] = total, parts[2] = used, etc.
-                    if len(parts) >= 3 and parts[0].startswith('Mem'):
-                        mem_total = int(parts[1])
-                        mem_used = int(parts[2])
-                        if mem_total > 0:
-                            metrics['memory_used'] = mem_used
-                            metrics['memory_percent'] = round((mem_used / mem_total) * 100, 1)
-                except (ValueError, IndexError):
-                    debug_log("Could not parse memory info")
-
-        # 8. Parse GTC counters (from 'pon gtc_counters_get')
-        # Format: errorcode=0 bip_errors=0 disc_gem_frames=... fec_codewords_corr=0 ...
-        if len(outputs) > 7:
-            gtc_raw = outputs[7].strip()
-            if gtc_raw:
-                try:
-                    for part in gtc_raw.split():
-                        if '=' in part:
-                            key, value = part.split('=', 1)
-                            if key == 'bip_errors':
-                                metrics['gtc_bip_errors'] = int(value)
-                            elif key == 'fec_codewords_corr':
-                                metrics['gtc_fec_corrected'] = int(value)
-                            elif key == 'fec_codewords_uncorr':
-                                metrics['gtc_fec_uncorrected'] = int(value)
-                            elif key == 'lods_events':
-                                metrics['gtc_lods_events'] = int(value)
-                except (ValueError, IndexError):
-                    debug_log("Could not parse GTC counters")
-
-        duration = (time.time() - start_time) * 1000
-        stats['update_durations'].append(duration)
-        if len(stats['update_durations']) > 100:
-            stats['update_durations'].pop(0)
-
-        debug_log(f"Metrics collected in {duration:.0f}ms")
-        return metrics
-
-    except Exception as e:
-        print(f"✗ Error parsing metrics: {e}")
-        stats['total_errors'] += 1
-        stats['consecutive_errors'] += 1
-        stats['last_error'] = f"Metric parsing error: {str(e)}"
-        stats['last_error_time'] = get_iso_timestamp()
+    def _attributes(self, entity: Entity) -> dict[str, Any] | None:
+        """Return the extra attributes of the entities that have any."""
+        data = self.data
+        value = data.get(entity.key)
+        if entity.key == "ssh_connected":
+            return {
+                "consecutive_errors": data.get("consecutive_errors"),
+                "last_error": self.last_error,
+                "last_error_time": self.last_error_time,
+            }
+        if entity.key == "bridge_uptime":
+            return {
+                "version": VERSION,
+                "total_updates": data.get("total_updates"),
+                "total_errors": self.onu._total_errors,
+                "consecutive_errors": data.get("consecutive_errors"),
+                "error_rate_percent": data.get("error_rate"),
+                "ssh_reconnections": data.get("ssh_reconnections"),
+                "last_error": self.last_error,
+                "last_error_time": self.last_error_time,
+            }
+        if value is None:
+            # an empty object clears the attributes of the previous poll
+            return {}
+        if entity.key == "pon_link":
+            in_state = data.get("pon_time_in_state")
+            return {
+                "state_code": data.get("pon_state_code"),
+                "state_name": data.get("pon_state_name"),
+                "time_in_state_seconds": in_state,
+                "time_in_state_formatted": None
+                if in_state is None
+                else duration(in_state),
+            }
+        if entity.key == "pon_state_name":
+            return {"state_code": data.get("pon_state_code")}
+        if entity.key == "pon_alarms_active":
+            alarms = data.get("pon_alarm_types")
+            return {"alarm_types": alarms} if alarms else {}
+        if entity.key == "optical_warning":
+            return {"out_of_range": data.get("optical_warnings", [])}
+        if entity.key in ("onu_uptime", "pon_time_in_state"):
+            return {"formatted": duration(value)}
+        if entity.key in ("optic_temperature", "cpu0_temperature", "cpu1_temperature"):
+            return {"fahrenheit": round(value * 1.8 + 32, 1)}
+        if entity.key == "ethernet_speed":
+            return {
+                "link_detected": value > 0,
+                "speed_formatted": f"{value / 1000:g} Gbps"
+                if value >= 1000
+                else f"{value} Mbps",
+            }
         return None
 
-# ==============================================================================
-# --- Main Monitoring Loop ---
-# ==============================================================================
+    @staticmethod
+    def _payload(entity: Entity, value: Any) -> str:
+        if value is None:
+            return "None"  # Home Assistant shows this as unknown
+        if entity.binary:
+            return "ON" if value else "OFF"
+        if isinstance(value, datetime):
+            return value.isoformat()
+        return str(value)
 
-def publish_all_discovery():
-    """Publish discovery configs for all sensors"""
-    print("\n📡 Publishing MQTT Auto Discovery configs...")
+    def _publish_states(self) -> None:
+        """Publish what is known now."""
+        if self._stop.is_set() or not self.mqtt.is_connected():
+            return
+        if self.onu_available is None or not self._identify():
+            # The broker may hold "online" from before a crash
+            self._publish(self.status_topic, "offline", retain=True)
+            return
+        self._announce()
+        self.data["bridge_uptime"] = int(time.monotonic() - self.started)
+        if not self.onu_available:
+            self._publish(self.onu_topic, "offline", retain=True)
+        for entity in ENTITIES:
+            if not entity.bridge and not self.onu_available:
+                continue  # shown as unavailable
+            topic = self._state_topic(entity)
+            attributes = self._attributes(entity)
+            if attributes is not None:
+                self._publish(f"{topic}/attributes", attributes)
+            self._publish(
+                f"{topic}/state", self._payload(entity, self.data.get(entity.key))
+            )
+        # Last, so that nothing becomes available with an old reading. Repeated
+        # each time: the broker says "offline" when a connection drops.
+        if self.onu_available:
+            self._publish(self.onu_topic, "online", retain=True)
+        self._publish(self.status_topic, "online", retain=True)
 
-    # Optical Performance Sensors
-    publish_sensor_discovery("rx_power_dbm", "RX Power", "dBm", "signal_strength", "mdi:access-point", "measurement")
-    publish_sensor_discovery("rx_power_mw", "RX Power (mW)", "mW", "power", "mdi:access-point", "measurement")
-    publish_sensor_discovery("tx_power_dbm", "TX Power", "dBm", "signal_strength", "mdi:access-point", "measurement")
-    publish_sensor_discovery("tx_power_mw", "TX Power (mW)", "mW", "power", "mdi:access-point", "measurement")
-    publish_sensor_discovery("voltage", "Voltage", "V", "voltage", "mdi:flash", "measurement")
-    publish_sensor_discovery("tx_bias", "TX Bias Current", "mA", "current", "mdi:current-ac", "measurement")
+    def _refresh(self) -> None:
+        """Tell a restarted Home Assistant or broker everything again."""
+        self._announced = None
+        self._publish_states()
 
-    # Temperature Sensors
-    publish_sensor_discovery("optic_temperature", "Optic Temperature", "°C", "temperature", "mdi:thermometer-laser", "measurement")
-    publish_sensor_discovery("cpu0_temperature", "CPU0 Temperature", "°C", "temperature", "mdi:chip", "measurement")
-    publish_sensor_discovery("cpu1_temperature", "CPU1 Temperature", "°C", "temperature", "mdi:chip", "measurement")
+    # --- Polling --------------------------------------------------------------
 
-    # Link Status Binary Sensors
-    publish_binary_sensor_discovery("pon_link_status", "PON Link", "connectivity", "mdi:fiber-optic")
-    publish_binary_sensor_discovery("ssh_connection_status", "SSH Connection", "connectivity", "mdi:lan-connect")
-
-    # Network Performance
-    publish_sensor_discovery("ethernet_speed", "Ethernet Speed", "Mbps", None, "mdi:ethernet", "measurement")
-
-    # Device Information Sensors
-    publish_sensor_discovery("vendor_name", "Vendor", None, None, "mdi:factory")
-    publish_sensor_discovery("part_number", "Part Number", None, None, "mdi:barcode")
-    publish_sensor_discovery("hardware_revision", "Hardware Revision", None, None, "mdi:chip")
-    publish_sensor_discovery("pon_mode", "PON Mode", None, None, "mdi:wan")
-    publish_sensor_discovery("firmware_bank", "Active Firmware Bank", None, None, "mdi:alphabet-latin")
-
-    # New v2.0 sensors - ISP and system info (main sensors)
-    publish_sensor_discovery("isp", "ISP", None, None, "mdi:web")
-
-    # Diagnostic sensors (hidden in diagnostic section)
-    publish_sensor_discovery("gpon_serial", "GPON Serial", None, None, "mdi:identifier", None, "diagnostic", False)  # Disabled by default - sensitive
-    publish_sensor_discovery("module_type", "Module Type", None, None, "mdi:chip", None, "diagnostic")
-    publish_sensor_discovery("pon_vendor_id", "PON Vendor ID", None, None, "mdi:identifier", None, "diagnostic")
-    publish_sensor_discovery("onu_uptime", "ONU Uptime", "s", "duration", "mdi:timer-outline", "total_increasing", "diagnostic")
-    publish_sensor_discovery("memory_percent", "Memory Usage", "%", None, "mdi:memory", "measurement", "diagnostic")
-    publish_sensor_discovery("memory_used", "Memory Used", "kB", None, "mdi:memory", "measurement", "diagnostic")
-
-    # PON state details
-    publish_sensor_discovery("pon_state_name", "PON State", None, None, "mdi:state-machine")
-    publish_sensor_discovery("pon_time_in_state", "PON Time in State", "s", "duration", "mdi:timer", "measurement", "diagnostic")
-
-    # GTC error counters (diagnostic)
-    publish_sensor_discovery("gtc_bip_errors", "GTC BIP Errors", None, None, "mdi:alert-circle-outline", "total_increasing", "diagnostic")
-    publish_sensor_discovery("gtc_fec_corrected", "GTC FEC Corrected", None, None, "mdi:check-circle-outline", "total_increasing", "diagnostic")
-    publish_sensor_discovery("gtc_fec_uncorrected", "GTC FEC Uncorrected", None, None, "mdi:close-circle-outline", "total_increasing", "diagnostic")
-    publish_sensor_discovery("gtc_lods_events", "GTC LODS Events", None, None, "mdi:signal-off", "total_increasing", "diagnostic")
-
-    # System Statistics
-    publish_sensor_discovery("bridge_uptime", "Bridge Uptime", "s", "duration", "mdi:timer-outline", "total_increasing")
-
-    # Health monitoring sensors (v2.1.0)
-    publish_sensor_discovery("consecutive_errors", "Consecutive Errors", None, None, "mdi:alert-circle", "measurement", "diagnostic")
-    publish_sensor_discovery("ssh_reconnections", "SSH Reconnections", None, None, "mdi:refresh", "total_increasing", "diagnostic")
-    publish_sensor_discovery("error_rate", "Error Rate", "%", None, "mdi:chart-line", "measurement", "diagnostic")
-    publish_sensor_discovery("total_updates", "Total Updates", None, None, "mdi:counter", "total_increasing", "diagnostic")
-    publish_sensor_discovery("availability_pct", "Availability", "%", None, "mdi:percent-circle", "measurement", "diagnostic")
-    publish_sensor_discovery("onu_reboot_count", "ONU Reboot Count", None, None, "mdi:restart", "total_increasing", "diagnostic")
-    publish_sensor_discovery("last_reboot_detected", "Last Reboot Detected", None, "timestamp", "mdi:restart-alert", None, "diagnostic")
-
-    print("✓ Discovery configs published\n")
-
-def monitor_was_110():
-    """Main monitoring loop"""
-    global device_info, stats
-
-    print("\n=== Starting WAS-110 Monitoring ===\n")
-
-    # Collect device info once at startup
-    if not collect_device_info():
-        print("⚠ Continuing with limited device info...")
-
-    # Publish all discovery configs
-    publish_all_discovery()
-
-    # Publish static device info sensors
-    timestamp = get_iso_timestamp()
-    publish_sensor_state("vendor_name", device_info.get('vendor_name', 'Unknown'), {"last_update": timestamp})
-    publish_sensor_state("part_number", device_info.get('part_number', 'Unknown'), {"last_update": timestamp})
-    publish_sensor_state("hardware_revision", device_info.get('revision', 'Unknown'), {"last_update": timestamp})
-    publish_sensor_state("pon_mode", device_info.get('pon_mode', 'Unknown'), {"last_update": timestamp})
-    publish_sensor_state("firmware_bank", device_info.get('firmware_bank', 'Unknown'), {"last_update": timestamp})
-
-    # Publish new v2.0 device info sensors
-    publish_sensor_state("isp", device_info.get('isp', 'Unknown'), {"last_update": timestamp})
-    publish_sensor_state("gpon_serial", device_info.get('gpon_serial', 'Unknown'), {"last_update": timestamp})
-    publish_sensor_state("module_type", device_info.get('module_type', 'Unknown'), {"last_update": timestamp})
-    publish_sensor_state("pon_vendor_id", device_info.get('pon_vendor_id', 'Unknown'), {"last_update": timestamp})
-
-    # FIX: Re-publish SSH status after discovery configs are sent
-    # This ensures Home Assistant receives initial state AFTER entity exists
-    publish_binary_sensor_state("ssh_connection_status", True, {
-        "last_update": timestamp,
-        "source": "post_discovery_sync"
-    })
-    debug_log("Re-published SSH connection status after discovery configs")
-
-    print("📊 Entering monitoring loop (Ctrl+C to stop)...\n")
-
-    # Main monitoring loop
-    while not stop_event.is_set():
+    async def poll(self) -> bool:
+        """Read the ONU once. Returns whether that worked."""
         try:
-            timestamp = get_iso_timestamp()
-
-            # Collect metrics
-            metrics = collect_metrics()
-
-            if metrics:
-                # Publish optical metrics
-                if 'rx_power_dbm' in metrics:
-                    publish_sensor_state("rx_power_dbm", metrics['rx_power_dbm'], {"last_update": timestamp, "source": "eeprom51"})
-                if 'rx_power_mw' in metrics:
-                    publish_sensor_state("rx_power_mw", metrics['rx_power_mw'], {"last_update": timestamp, "source": "eeprom51"})
-                if 'tx_power_dbm' in metrics:
-                    publish_sensor_state("tx_power_dbm", metrics['tx_power_dbm'], {"last_update": timestamp, "source": "eeprom51"})
-                if 'tx_power_mw' in metrics:
-                    publish_sensor_state("tx_power_mw", metrics['tx_power_mw'], {"last_update": timestamp, "source": "eeprom51"})
-                if 'voltage' in metrics:
-                    publish_sensor_state("voltage", metrics['voltage'], {"last_update": timestamp, "source": "eeprom51"})
-                if 'tx_bias' in metrics:
-                    publish_sensor_state("tx_bias", metrics['tx_bias'], {"last_update": timestamp, "source": "eeprom51"})
-
-                # Publish temperature metrics
-                if 'optic_temp' in metrics:
-                    temp_f = round(metrics['optic_temp'] * 1.8 + 32, 1)
-                    publish_sensor_state("optic_temperature", metrics['optic_temp'], {
-                        "last_update": timestamp,
-                        "fahrenheit": temp_f,
-                        "source": "eeprom51"
-                    })
-                if 'cpu0_temp' in metrics:
-                    temp_f = round(metrics['cpu0_temp'] * 1.8 + 32, 1)
-                    publish_sensor_state("cpu0_temperature", metrics['cpu0_temp'], {
-                        "last_update": timestamp,
-                        "fahrenheit": temp_f
-                    })
-                if 'cpu1_temp' in metrics:
-                    temp_f = round(metrics['cpu1_temp'] * 1.8 + 32, 1)
-                    publish_sensor_state("cpu1_temperature", metrics['cpu1_temp'], {
-                        "last_update": timestamp,
-                        "fahrenheit": temp_f
-                    })
-
-                # Publish PON link status
-                if 'pon_status' in metrics:
-                    pon = metrics['pon_status']
-                    publish_binary_sensor_state("pon_link_status", pon['link_up'], {
-                        "state_code": pon['state_code'],
-                        "state_name": pon['state_name'],
-                        "time_in_state_seconds": pon.get('time_in_state_seconds', 0),
-                        "time_in_state_formatted": pon.get('time_in_state_formatted', '0s'),
-                        "last_update": timestamp
-                    })
-
-                # Publish ethernet speed
-                if 'eth_speed' in metrics:
-                    speed = metrics['eth_speed']
-                    speed_gbps = speed / 1000 if speed >= 1000 else 0
-                    publish_sensor_state("ethernet_speed", speed, {
-                        "last_update": timestamp,
-                        "link_detected": speed > 0,
-                        "speed_formatted": f"{speed_gbps} Gbps" if speed_gbps > 0 else f"{speed} Mbps"
-                    })
-
-                # Publish new v2.0 runtime metrics
-                # ONU uptime
-                if 'onu_uptime' in metrics:
-                    uptime_secs = metrics['onu_uptime']
-                    hours = uptime_secs // 3600
-                    minutes = (uptime_secs % 3600) // 60
-                    days = hours // 24
-                    formatted = f"{days}d {hours % 24}h {minutes}m" if days > 0 else f"{hours}h {minutes}m"
-                    publish_sensor_state("onu_uptime", uptime_secs, {
-                        "last_update": timestamp,
-                        "formatted": formatted
-                    })
-
-                # Memory usage
-                if 'memory_percent' in metrics:
-                    publish_sensor_state("memory_percent", metrics['memory_percent'], {
-                        "last_update": timestamp
-                    })
-                if 'memory_used' in metrics:
-                    publish_sensor_state("memory_used", metrics['memory_used'], {
-                        "last_update": timestamp
-                    })
-
-                # PON state details
-                if 'pon_status' in metrics:
-                    pon = metrics['pon_status']
-                    publish_sensor_state("pon_state_name", pon['state_name'], {
-                        "last_update": timestamp,
-                        "state_code": pon['state_code']
-                    })
-                    publish_sensor_state("pon_time_in_state", pon.get('time_in_state_seconds', 0), {
-                        "last_update": timestamp,
-                        "formatted": pon.get('time_in_state_formatted', '0s')
-                    })
-
-                # GTC counters
-                if 'gtc_bip_errors' in metrics:
-                    publish_sensor_state("gtc_bip_errors", metrics['gtc_bip_errors'], {"last_update": timestamp})
-                if 'gtc_fec_corrected' in metrics:
-                    publish_sensor_state("gtc_fec_corrected", metrics['gtc_fec_corrected'], {"last_update": timestamp})
-                if 'gtc_fec_uncorrected' in metrics:
-                    publish_sensor_state("gtc_fec_uncorrected", metrics['gtc_fec_uncorrected'], {"last_update": timestamp})
-                if 'gtc_lods_events' in metrics:
-                    publish_sensor_state("gtc_lods_events", metrics['gtc_lods_events'], {"last_update": timestamp})
-
-                # Update statistics
-                stats['total_updates'] += 1
-                stats['consecutive_errors'] = 0
-                stats['poll_results'].append(True)
-                if len(stats['poll_results']) > 60:
-                    stats['poll_results'] = stats['poll_results'][-60:]
-
-                # ONU reboot detection
-                global previous_onu_uptime, reboot_count, last_reboot_detected
-                if 'onu_uptime' in metrics:
-                    onu_uptime_secs = metrics['onu_uptime']
-                    if previous_onu_uptime is not None and onu_uptime_secs < previous_onu_uptime:
-                        reboot_count += 1
-                        last_reboot_detected = timestamp
-                        print(f"⚠ ONU reboot detected: uptime {previous_onu_uptime}s → {onu_uptime_secs}s")
-                    previous_onu_uptime = onu_uptime_secs
-
-                # Publish bridge statistics
-                uptime = int(time.time() - stats['start_time'])
-                avg_duration = sum(stats['update_durations']) / len(stats['update_durations']) if stats['update_durations'] else 0
-                error_rate = (stats['total_errors'] / stats['total_updates'] * 100) if stats['total_updates'] > 0 else 0
-                avail_pct = round(sum(stats['poll_results']) / len(stats['poll_results']) * 100, 1) if stats['poll_results'] else 100.0
-
-                publish_sensor_state("bridge_uptime", uptime, {
-                    "total_updates": stats['total_updates'],
-                    "total_errors": stats['total_errors'],
-                    "consecutive_errors": stats['consecutive_errors'],
-                    "error_rate_percent": round(error_rate, 2),
-                    "last_update": timestamp,
-                    "last_error": stats['last_error'],
-                    "last_error_time": stats['last_error_time'],
-                    "ssh_reconnections": stats['ssh_reconnections'],
-                    "average_update_duration_ms": round(avg_duration, 0),
-                    "version": VERSION
-                })
-
-                # Health monitoring sensors (v2.1.0)
-                publish_sensor_state("consecutive_errors", stats['consecutive_errors'], {"last_update": timestamp})
-                publish_sensor_state("ssh_reconnections", stats['ssh_reconnections'], {"last_update": timestamp})
-                publish_sensor_state("error_rate", round(error_rate, 2), {"last_update": timestamp})
-                publish_sensor_state("total_updates", stats['total_updates'], {"last_update": timestamp})
-                publish_sensor_state("availability_pct", avail_pct, {"last_update": timestamp, "window_size": len(stats['poll_results'])})
-                publish_sensor_state("onu_reboot_count", reboot_count, {"last_update": timestamp})
-                publish_sensor_state("last_reboot_detected", last_reboot_detected, {"last_update": timestamp})
-
-                # Periodic SSH status - confirms connection still healthy
-                publish_binary_sensor_state("ssh_connection_status", True, {
-                    "last_update": timestamp,
-                    "consecutive_errors": stats['consecutive_errors'],
-                    "source": "monitoring_loop"
-                })
-
-                print(f"✓ Update #{stats['total_updates']}: RX={metrics.get('rx_power_dbm', 'N/A')}dBm, TX={metrics.get('tx_power_dbm', 'N/A')}dBm, Temp={metrics.get('optic_temp', 'N/A')}°C, Link={'UP' if metrics.get('pon_status', {}).get('link_up') else 'DOWN'}")
-
+            self.data = await self.onu._async_poll()
+        except Exception as err:  # noqa: BLE001 - one bad poll must not end it
+            tolerated = self.onu._count_failure()
+            refused = isinstance(err, onu.OnuAuthError)
+            self.last_error = str(err) or type(err).__name__
+            self.last_error_time = datetime.now(
+                timezone.utc  # noqa: UP017 - so that an old Python gets to _load_onu
+            ).isoformat(timespec="seconds")
+            if isinstance(err, onu.OnuError):
+                _LOGGER.warning("Poll failed: %s", self.last_error)
             else:
-                print("⚠ Failed to collect metrics")
-                stats['poll_results'].append(False)
-                if len(stats['poll_results']) > 60:
-                    stats['poll_results'] = stats['poll_results'][-60:]
+                _LOGGER.exception("Poll failed")
+            # The same rule as in the integration: one failure keeps the values
+            if not (tolerated and not refused and self.onu_available):
+                self.onu_available = False
+                self.data = {"ssh_connected": False}
+            self.data.update(self.onu._health_stats())
+            return False
+        self.onu_available = True
+        _LOGGER.info(
+            "Update %s: RX %s dBm, TX %s dBm, %s",
+            self.data["total_updates"],
+            self.data.get("rx_power_dbm", "?"),
+            self.data.get("tx_power_dbm", "?"),
+            self.data.get("pon_state_name", "PON state unknown"),
+        )
+        return True
 
-                # Try to reconnect SSH after consecutive failures
-                if stats['consecutive_errors'] >= 3:
-                    print("🔄 Attempting SSH reconnection...")
-                    if connect_ssh():
-                        stats['ssh_reconnections'] += 1
-                        print(f"✓ SSH reconnected (#{stats['ssh_reconnections']})")
-                    else:
-                        print("⚠ SSH reconnection failed, will retry next cycle")
+    def _restart_pressed(self) -> None:
+        if not self.settings.restart_button:
+            return
+        task = asyncio.create_task(self._restart())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
-            # Wait for next poll interval
-            stop_event.wait(POLL_INTERVAL_SECONDS)
+    async def _restart(self) -> None:
+        """Reboot the ONU. MQTT has no way to show a failure, so it is logged."""
+        if time.monotonic() - self.started < onu.REBOOT_COOLDOWN:
+            # A reboot sent just before the bridge restarted is not known here
+            _LOGGER.error(
+                "Restart refused: the bridge started less than %s s ago",
+                onu.REBOOT_COOLDOWN,
+            )
+            return
+        _LOGGER.warning("Restart pressed: rebooting the ONU")
+        try:
+            await self.onu.async_reboot()
+        except onu.OnuError as err:
+            _LOGGER.error("Restart failed: %s", err)
 
-        except KeyboardInterrupt:
-            print("\n⚠ Received keyboard interrupt, shutting down...")
-            break
-        except Exception as e:
-            print(f"✗ Error in monitoring loop: {e}")
-            stats['total_errors'] += 1
-            stats['consecutive_errors'] += 1
-            stats['last_error'] = f"Loop error: {str(e)}"
-            stats['last_error_time'] = get_iso_timestamp()
-            stop_event.wait(POLL_INTERVAL_SECONDS)
+    def stop(self) -> None:
+        """End the bridge after the current step."""
+        self._stop.set()
 
-# ==============================================================================
-# --- Test Mode ---
-# ==============================================================================
-def run_test_mode():
-    """Connect, fetch metrics once, print to console, and exit."""
-    print("\n" + "="*70)
-    print("  RUNNING IN TEST MODE")
-    print("="*70 + "\n")
+    async def run(self) -> None:
+        """Poll until stopped."""
+        self._loop = asyncio.get_running_loop()
+        for name in (signal.SIGTERM, signal.SIGINT):
+            self._loop.add_signal_handler(name, self.stop)
+        self.mqtt.connect_async(self.settings.mqtt_host, self.settings.mqtt_port)
+        self.mqtt.loop_start()
+        stopped = asyncio.create_task(self._stop.wait())
+        try:
+            while not self._stop.is_set():
+                poll = asyncio.create_task(self.poll())
+                # do not make "docker stop" wait for a poll that hangs
+                await asyncio.wait({poll, stopped}, return_when=asyncio.FIRST_COMPLETED)
+                if not poll.done():
+                    poll.cancel()
+                    await asyncio.gather(poll, return_exceptions=True)
+                    break
+                self._publish_states()
+                await asyncio.wait({stopped}, timeout=self.settings.interval)
+        finally:
+            await self.close()
 
-    # 1. Connect to MQTT
-    print("--- 1. Testing MQTT Connection ---")
-    if connect_mqtt():
-        print("✓ MQTT Broker Connection: SUCCESS")
-        # Wait a moment for connection to establish before disconnecting
-        time.sleep(2)
-        ha_mqtt_client.disconnect()
-        ha_mqtt_client.loop_stop()
-    else:
-        print("✗ MQTT Broker Connection: FAILED")
-    print("-" * 35)
+    async def close(self) -> None:
+        """Say goodbye and close both connections."""
+        _LOGGER.info("Shutting down")
+        self._stop.set()  # from here on only the goodbye is published
+        if self._repeat:
+            self._repeat.cancel()
+        await self.onu.async_close()
+        for task in self._tasks:
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+        if self.mqtt.is_connected():
+            if self.device_id:
+                # else a replaced ONU's entities would come back with the bridge
+                self._publish(self.onu_topic, "offline", retain=True)
+            goodbye = self.mqtt.publish(self.status_topic, "offline", qos=1, retain=True)
+            await asyncio.to_thread(goodbye.wait_for_publish, 5)
+        self.mqtt.disconnect()
+        self.mqtt.loop_stop()
+
+    async def test(self) -> bool:
+        """Try both connections once and print the readings."""
+        self.mqtt.connect_async(self.settings.mqtt_host, self.settings.mqtt_port)
+        self.mqtt.loop_start()
+        for _ in range(100):
+            if self.mqtt.is_connected():
+                break
+            await asyncio.sleep(0.1)
+        mqtt_ok = self.mqtt.is_connected()
+        print(f"MQTT broker: {'OK' if mqtt_ok else 'FAILED'}")
+        onu_ok = await self.poll()
+        print(f"ONU: {'OK' if onu_ok else f'FAILED ({self.last_error})'}")
+        if onu_ok:
+            # people paste this into bug reports
+            hidden = {"gpon_serial", "serial_number"}
+            shown = {k: "(hidden)" if k in hidden else v for k, v in self.data.items()}
+            print(json.dumps(shown, indent=2, default=str))
+        self.mqtt.disconnect()
+        self.mqtt.loop_stop()
+        await self.onu.async_close()
+        return mqtt_ok and onu_ok
 
 
-    # 2. Connect to SSH
-    print("\n--- 2. Testing SSH Connection ---")
-    if not connect_ssh():
-        print("✗ SSH Connection: FAILED. Cannot proceed.")
-        return
-    print("✓ SSH Connection: SUCCESS")
-    print("-" * 35)
+async def main() -> int:
+    """Start the bridge."""
+    settings = Settings.from_env()
+    logging.basicConfig(
+        level=logging.DEBUG if settings.debug else logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+    )
+    logging.getLogger("asyncssh").setLevel(logging.WARNING)
+    _LOGGER.info("8311 HA Bridge %s", VERSION)
+    bridge = Bridge(settings)
+    if settings.test_mode:
+        return 0 if await bridge.test() else 1
+    await bridge.run()
+    return 0
 
-    # 3. Collect Device Info
-    print("\n--- 3. Collecting Device Info ---")
-    device_data = collect_device_info()
-    if device_data:
-        print("✓ Device Info:")
-        print(json.dumps(device_info, indent=2))
-    else:
-        print("✗ Failed to collect device info.")
-    print("-" * 35)
-
-    # 4. Collect Metrics
-    print("\n--- 4. Collecting Real-time Metrics ---")
-    metrics = collect_metrics()
-    if metrics:
-        print("✓ Collected Metrics:")
-        # Manually handle fields that might not be JSON serializable if needed
-        print(json.dumps(metrics, indent=2, default=str))
-    else:
-        print("✗ Failed to collect metrics.")
-    print("-" * 35)
-
-    print("\nTest mode finished.")
-
-
-# ==============================================================================
-# --- Main ---
-# ==============================================================================
-
-def main():
-    """Main entry point"""
-    print("\n" + "="*70)
-    print("  8311 HA Bridge v{VERSION} - WAS-110 to Home Assistant".replace("{VERSION}", VERSION))
-    print("  Based on Gemini research + Claude architecture")
-    print("="*70 + "\n")
-
-    if TEST_MODE:
-        run_test_mode()
-        sys.exit(0)
-
-    # Connect to MQTT broker
-    if not connect_mqtt():
-        print("✗ Failed to connect to MQTT broker, exiting")
-        sys.exit(1)
-
-    # Wait for MQTT connection to stabilize
-    time.sleep(2)
-
-    # Connect to WAS-110 via SSH
-    if not connect_ssh():
-        print("✗ Failed to connect to WAS-110, exiting")
-        sys.exit(1)
-
-    # Wait for SSH connection to stabilize
-    time.sleep(1)
-
-    try:
-        # Start monitoring
-        monitor_was_110()
-    except KeyboardInterrupt:
-        print("\n⚠ Keyboard interrupt received")
-    finally:
-        # Cleanup
-        print("\n🛑 Shutting down...")
-        stop_event.set()
-
-        if ha_mqtt_client:
-            if AVAILABILITY_TOPIC:
-                publish_mqtt(AVAILABILITY_TOPIC, "offline", retain=True, qos=1)
-            ha_mqtt_client.loop_stop()
-            ha_mqtt_client.disconnect()
-
-        print("✓ Shutdown complete")
 
 if __name__ == "__main__":
-    main()
+    sys.exit(asyncio.run(main()))

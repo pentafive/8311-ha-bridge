@@ -18,15 +18,11 @@ from custom_components.was110_8311.binary_sensor import (
     WAS110BinarySensor,
 )
 from custom_components.was110_8311.const import DOMAIN
-from custom_components.was110_8311.coordinator import (
-    OPTICAL_POLLS,
-    POLL_COMMAND,
-    READINGS,
-    WAS110Coordinator,
-)
+from custom_components.was110_8311.coordinator import WAS110Coordinator
+from custom_components.was110_8311.onu import OPTICAL_POLLS, POLL_COMMAND, READINGS
 from custom_components.was110_8311.sensor import SENSOR_DESCRIPTIONS, WAS110Sensor
 
-MODULE = "custom_components.was110_8311.coordinator"
+MODULE = "custom_components.was110_8311.onu"
 CLOCK = f"{MODULE}.time.monotonic"
 
 
@@ -318,15 +314,16 @@ def test_warning_clears_after_an_outage(coordinator, change):
     assert settled(coordinator, rx=63, tx=20500) == []
 
 
-async def test_missed_poll_breaks_the_run(coordinator):
+async def test_missed_polls_break_the_run(coordinator):
     high = b64encode(module(volt=34720)).decode()
     for output in (f"---EEPROM51---\n{high}\n---END---", "---CPU_LOAD---\n1 2 3 1/2 3\n---END---") * 3:
         data = await poll(coordinator, output)
         assert not data.get("optical_warning")
     for _ in range(2):
         await poll(coordinator, f"---EEPROM51---\n{high}\n---END---")
-        with pytest.raises(UpdateFailed):
-            await poll(coordinator, "")
+        for _ in range(2):  # one alone does not
+            with pytest.raises(UpdateFailed):
+                await poll(coordinator, "")
     assert not (await poll(coordinator, f"---EEPROM51---\n{high}\n---END---"))["optical_warning"]
 
 

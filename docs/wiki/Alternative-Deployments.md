@@ -4,7 +4,7 @@ Beyond Docker Compose, here are other ways to run 8311 HA Bridge.
 
 ## systemd Service (Bare Metal)
 
-For running directly on a Linux host without Docker.
+For running directly on a Linux host without Docker. Needs Python 3.11 or newer (Debian 12, Ubuntu 24.04).
 
 ### Setup
 
@@ -72,7 +72,7 @@ Lightweight alternative to full VM.
 3. Install dependencies:
 
 ```bash
-apt update && apt install -y python3 python3-venv python3-pip openssh-client
+apt update && apt install -y python3 python3-venv python3-pip git
 ```
 
 4. Follow systemd setup above
@@ -86,7 +86,7 @@ apt update && apt install -y python3 python3-venv python3-pip openssh-client
 
 ### Via Container Manager
 
-1. Download image or build from Dockerfile
+1. Build the image from the Dockerfile. There is no ready-made image to download
 2. Create container with environment variables
 3. Map `/etc/localtime` for correct timestamps
 
@@ -100,15 +100,28 @@ cd 8311-ha-bridge
 cp .env.example .env
 nano .env
 
-# Run with docker-compose
-docker-compose up -d
+# Run with Docker Compose
+docker compose up -d --build
 ```
 
-## Native Home Assistant (HACS)
+## SSH Key for the Docker Bridge (Optional)
 
-**Recommended for most users.** The HACS integration runs natively in Home Assistant without containers:
+The 8311 firmware usually lets `root` log in without a password. To use a key instead:
 
-1. Install via HACS custom repository
+```bash
+# In the 8311-ha-bridge folder
+mkdir -p ssh_keys
+ssh-keygen -t ed25519 -f ssh_keys/id_ed25519 -N ""
+ssh-copy-id -i ssh_keys/id_ed25519.pub root@192.168.11.1
+```
+
+Then remove the `#` before `- ./ssh_keys:/root/.ssh:ro` in `docker-compose.yaml` and run `docker compose up -d`.
+
+## Native Home Assistant Integration
+
+**Recommended for most users.** The integration runs natively in Home Assistant without containers:
+
+1. Install "8311 ONU Monitor" from Settings → Marketplace (HACS on Home Assistant older than 2026.11)
 2. Configure via Settings → Devices & Services
 3. No Docker, MQTT, or external dependencies
 
@@ -116,7 +129,14 @@ See [Installation](https://github.com/pentafive/8311-ha-bridge#installation) in 
 
 ## Kubernetes / k3s
 
-Basic deployment manifest:
+There is no ready-made image. Build one and push it to a registry your cluster can reach:
+
+```bash
+docker build -t REGISTRY/8311-ha-bridge:2.4.0 .
+docker push REGISTRY/8311-ha-bridge:2.4.0
+```
+
+Then deploy it, with your registry in place of `REGISTRY`:
 
 ```yaml
 apiVersion: apps/v1
@@ -135,7 +155,7 @@ spec:
     spec:
       containers:
       - name: 8311-ha-bridge
-        image: ghcr.io/pentafive/8311-ha-bridge:latest
+        image: REGISTRY/8311-ha-bridge:2.4.0
         env:
         - name: WAS_110_HOST
           value: "192.168.11.1"

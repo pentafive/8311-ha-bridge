@@ -10,12 +10,12 @@ assignees: ''
 A clear description of what the bug is.
 
 ## Environment
-- **8311-ha-bridge version**: (e.g., 2.3.0)
+- **8311-ha-bridge version**: (e.g., 2.4.0)
 - **Deployment method**: Home Assistant integration (Marketplace/HACS) / Docker / Python venv / systemd
 - **Python version** (if not Docker):
 - **WAS-110 firmware version**:
 - **Home Assistant version**:
-- **MQTT broker**: Mosquitto add-on / other
+- **MQTT broker** (Docker only): Mosquitto add-on / other
 
 ## Steps to Reproduce
 1.
@@ -30,7 +30,7 @@ What actually happened.
 
 ## Logs
 <details>
-<summary>Bridge logs (with DEBUG_MODE=True)</summary>
+<summary>Integration: Settings → System → Logs, or downloaded diagnostics. Docker: container log with DEBUG_MODE=True</summary>
 
 ```
 Paste logs here

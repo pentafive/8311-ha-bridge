@@ -5,6 +5,51 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.0] - 2026-12-23
+
+The integration no longer blanks its sensors when a single poll fails, and the Docker/MQTT bridge now reports everything the integration does. Both read the ONU through the same code, so they stay in step.
+
+### Changed (integration)
+- A single failed poll no longer makes the sensors unavailable. The last values stay, and the sensors become unavailable when a second poll in a row fails. Consecutive Errors, Error Rate and Availability still count the failed poll. A refused login is still reported at once.
+
+### Fixed (integration)
+- Polls that failed because the ONU could not be reached, or refused the login, were missing from Consecutive Errors, Error Rate and Availability.
+- Optical Warning could stay on after the readings were normal again, if polls kept failing now and then. A single failed poll no longer restarts its count of three.
+- RX Power (mW) showed as 0 mW. It now shows four decimals, and TX Power (mW) shows two. This also applies to the Docker bridge.
+
+### Added (Docker/MQTT bridge)
+- **Sensors:** PON Alarms, Optical Warning, PON Link Drops, PON Previous State, Firmware Version, Standby Firmware Version, OLT Vendor, GEM Downstream, GEM Upstream, GEM Key Errors, and CPU Load (1m, 5m, 15m).
+- **Restart button:** reboots the ONU. It is off unless you set `RESTART_BUTTON_ENABLED=True`, because anyone who can publish to your MQTT broker can then reboot the ONU. A press the broker kept from earlier is ignored, and further presses are refused for 2 minutes, as are presses in the first 2 minutes after the bridge starts. MQTT cannot report a failed press to Home Assistant, so look for it in the container log.
+
+### Changed (Docker/MQTT bridge)
+- `TEST_MODE=True` prints every reading, with the serial numbers hidden, and can be used while the bridge is running.
+- When the ONU stops answering, its sensors become unavailable after the second failed poll. Before, the last values stayed as if they were current. Sensors about the bridge itself, such as Availability and Consecutive Errors, stay available.
+- The bridge keeps one SSH session open instead of starting a new one for each poll, and waits for the ONU at startup instead of exiting.
+- One failed reading no longer spoils the whole poll, and a poll may take 30 seconds. `SSH_TIMEOUT_SECONDS` now limits only connecting.
+- Sensors without a reading show as unknown instead of the text "Unknown". ISP still says "Unknown" for a serial number prefix it does not know.
+- Last Reboot Detected shows when the ONU started, as in the integration.
+- Without Docker, the bridge needs Python 3.11 or newer and the `asyncssh` package: run `pip install -r requirements.txt` again after updating. Run it from the full project folder, not as a single copied file.
+
+### Fixed (Docker/MQTT bridge)
+- `WAS_110_PORT` and `WAS_110_PASS` were ignored.
+- Reboots were missed after a long outage, SSH Reconnections was too low, and Optic Temperature was wrong below 0 °C.
+
+### Removed (Docker/MQTT bridge)
+- `PING_ENABLED` and `RECONNECT_DELAY_1` to `RECONNECT_DELAY_4`, which are no longer needed. You can leave them in `.env`.
+- The `last_update`, `source`, `window_size` and `average_update_duration_ms` attributes. Home Assistant already records when a value was last updated.
+
+Existing entities keep their IDs and history. To update, run `git pull` and then `docker compose up -d --build`.
+
+### Documentation
+- The UniFi guide now recommends one static route, added in the UniFi settings. The IP alias from the old guide is still there as an alternative, but UniFi drops it at each DHCP lease renewal, often every 15 minutes, which cuts the connection to the ONU. The guide explains [how to move to the route](https://github.com/pentafive/8311-ha-bridge/wiki/UCG-Fiber-Setup#moving-from-the-alias-to-the-route).
+- The sensor reference covers every sensor. Added were fiber traffic, CPU load, PON Alarms, OLT Vendor and the health sensors.
+- The sensor reference had the normal range for TX Power too low. Below +3 dBm is now a warning and below +2 dBm critical, in line with the limits stored in the module.
+- New example dashboards with every sensor. They need Mushroom and mini-graph-card. The graphs no longer use history-explorer-card, which is not maintained any more, and card-mod is not needed.
+- The dashboards show missing values as missing, and the temperature colors are also right in °F. In the Docker dashboard, Firmware Bank and LODS Events no longer stay empty.
+- The Kubernetes example used a container image that this project does not publish. It now says to build your own.
+- New screenshots of the dashboard, the sensors, the Restart button and the UniFi route.
+- The security policy and the contributing guide describe the current code.
+
 ## [2.3.0] - 2026-12-22
 
 ### Added

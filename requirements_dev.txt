@@ -11,3 +11,4 @@ habluetooth<10
 
 # Runtime dependency of the integration (see manifest.json)
 asyncssh>=2.21.0
+paho-mqtt>=2.0.0

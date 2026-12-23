@@ -8,14 +8,18 @@ Understanding what each sensor means and what to look for when monitoring your X
 
 | Metric | Normal | Warning | Critical |
 |--------|--------|---------|----------|
-| **RX Power** | -15 to -25 dBm | -25 to -27 dBm | < -28 dBm |
-| **TX Power** | +2 to +5 dBm | < +1 dBm | < 0 dBm |
-| **Optic Temperature** | 40-60°C | 60-70°C | > 70°C |
-| **CPU Temperature** | 40-70°C | 70-85°C | > 85°C |
+| **RX Power** | -8 to -25 dBm | -25 to -28 dBm | < -28 dBm |
+| **TX Power** | +3 to +8 dBm | +2 to +3 dBm | < +2 dBm |
+| **Optic Temperature** | < 60°C | 60-70°C | > 70°C |
+| **CPU Temperature** | < 70°C | 70-85°C | > 85°C |
 | **Voltage** | 3.2-3.4V | 3.0-3.2V or 3.4-3.5V | < 3.0V or > 3.5V |
 | **TX Bias Current** | 4-15 mA | 15-20 mA | > 20 mA |
 | **Memory Usage** | < 70% | 70-85% | > 85% |
 | **PON State** | O5.1 (Associated) | O5.2 (Pending) | O1-O4, O6, O7 |
+
+These are general values. **Optical Warning** uses the limits your own module was made with.
+
+Temperatures here are in °C. Home Assistant shows °F if your system is set to it: 60°C is 140°F, 70°C is 158°F and 85°C is 185°F.
 
 ---
 
@@ -29,23 +33,23 @@ Understanding what each sensor means and what to look for when monitoring your X
 
 | Reading | Status | What It Means |
 |---------|--------|---------------|
-| -10 to -15 dBm | Excellent | Very strong signal, close to OLT |
+| -8 to -15 dBm | Excellent | Very strong signal, close to OLT |
 | -15 to -22 dBm | Good | Ideal operating range |
 | -22 to -25 dBm | Acceptable | Normal for longer fiber runs |
-| -25 to -27 dBm | Marginal | Signal getting weak, may see occasional errors |
+| -25 to -28 dBm | Marginal | Signal getting weak, may see occasional errors |
 | < -28 dBm | Critical | Link will flap, expect disconnects |
-| -40 dBm | No Signal | Fiber disconnected or broken |
+| -40 dBm or lower | No Signal | Fiber disconnected or broken. The sensor shows -100 when the module receives no light at all |
 
-**If you see low RX power (-26 dBm or worse):**
+**If RX power is below -25 dBm:**
 1. Clean fiber connectors with a fiber cleaner
 2. Check for tight bends or kinks in the fiber cable
 3. Verify using SC/APC (green) connectors, not SC/UPC (blue)
 4. Check the fiber patch cable for damage
 5. Contact ISP if issue persists - may be an outside plant problem
 
-**If you see very high RX power (> -10 dBm):**
-- You may be very close to the OLT
-- Consider installing a 10 dB attenuator to prevent receiver saturation
+**If RX power is above -8 dBm:**
+- The signal may be too strong for the receiver. Modules store a limit for this: -8 dBm in the one we checked
+- An attenuator lowers it. Ask your ISP first if the fiber equipment is theirs
 
 ### TX Power (Transmit Power)
 
@@ -53,12 +57,14 @@ Understanding what each sensor means and what to look for when monitoring your X
 
 | Reading | Status | What It Means |
 |---------|--------|---------------|
-| +4 to +6 dBm | Excellent | Healthy laser, plenty of headroom |
-| +2 to +4 dBm | Good | Normal operating range |
-| +1 to +2 dBm | Acceptable | Lower end of normal |
-| < +1 dBm | Warning | Laser may be degrading |
-| < 0 dBm | Critical | Laser failing, replace module |
-| -40 dBm | Dead | Laser burned out |
+| +4 to +8 dBm | Normal | Healthy laser. A steady value matters more than the exact number |
+| +3 to +4 dBm | Low end of normal | Watch whether it keeps falling |
+| +2 to +3 dBm | Warning | Laser may be degrading |
+| < +2 dBm | Critical | The ISP may no longer receive you reliably. The laser may be failing |
+| > +8 dBm | High | Unusual, check temperature and TX bias |
+| -40 dBm or lower | Off | Laser off or burned out. The sensor shows -100 when there is no output at all |
+
+These ranges follow the limits stored in one module we checked, which warns below +3 dBm and above about +8 dBm. Yours may differ.
 
 **If you see low or dropping TX power:**
 1. Check temperature - overheating causes TX power drop
@@ -71,6 +77,10 @@ Understanding what each sensor means and what to look for when monitoring your X
 - WAS-110 modules run hot and need active cooling
 - Temperature changes cause TX power variations
 
+### RX Power (mW) and TX Power (mW)
+
+The same two readings in milliwatts instead of dBm. RX is a very small number: -15.6 dBm is 0.0275 mW. Use the dBm values to judge the signal, because the ranges above are in dBm.
+
 ---
 
 ## Temperature Metrics
@@ -81,7 +91,7 @@ Understanding what each sensor means and what to look for when monitoring your X
 
 | Reading | Status | Notes |
 |---------|--------|-------|
-| 40-55°C | Normal | Healthy operating temperature |
+| < 55°C | Normal | Healthy operating temperature |
 | 55-60°C | Warm | Within spec but monitor |
 | 60-70°C | Warning | WAS-110 runs hot, add cooling |
 | > 70°C | Critical | Risk of TX power degradation, reduced lifespan |
@@ -92,13 +102,13 @@ Understanding what each sensor means and what to look for when monitoring your X
 3. Consider a heatsink on the SFP body
 4. Don't place in enclosed spaces without ventilation
 
-### CPU Temperature
+### CPU0 and CPU1 Temperature
 
-**What it measures:** Temperature of the ONU's embedded processor.
+**What they measure:** Temperature of the two cores of the ONU's embedded processor. They are usually within a degree or two of each other.
 
 | Reading | Status | Notes |
 |---------|--------|-------|
-| 40-60°C | Normal | Healthy operation |
+| < 60°C | Normal | Healthy operation |
 | 60-70°C | Warm | Acceptable under load |
 | 70-85°C | Warning | May cause performance issues |
 | > 85°C | Critical | Thermal throttling likely |
@@ -118,15 +128,14 @@ Understanding what each sensor means and what to look for when monitoring your X
 | Reading | Status | What It Means |
 |---------|--------|---------------|
 | 3.2-3.4V | Normal | Healthy power supply |
-| 3.0-3.2V | Low Warning | Check power adapter |
-| 3.4-3.5V | High Warning | Unusual, check adapter |
+| 3.0-3.2V | Low Warning | Check the device it is plugged into |
+| 3.4-3.5V | High | Some modules read about 3.46 V all the time. Look for changes rather than the value |
 | < 3.0V | Critical | Insufficient power, laser may underperform |
 | > 3.5V | Critical | Risk of component damage |
 
 **If voltage is abnormal:**
-- Check the power adapter specifications
-- Verify stable power source (not overloaded power strip)
-- Try a different power adapter
+- The module gets its power from the SFP+ port, so try another port or device
+- Check the power supply of the router, switch or media converter it is plugged into
 
 ### TX Bias Current
 
@@ -144,6 +153,7 @@ Understanding what each sensor means and what to look for when monitoring your X
 - Rising bias current over months/years indicates laser aging
 - Sudden jumps may indicate thermal stress
 - Track this value over time as a "laser health" indicator
+- Modules differ, and some allow far more than 20 mA. A steady value is fine; a rising one is the warning sign
 
 ---
 
@@ -161,7 +171,7 @@ If the module holds no limits, the sensor is "unknown". These are the module's l
 
 ### Memory Usage
 
-**What it measures:** RAM utilization on the embedded Linux system.
+**What it measures:** RAM utilization on the embedded Linux system. **Memory Used** is the same reading in kB.
 
 | Reading | Status | Notes |
 |---------|--------|-------|
@@ -175,6 +185,14 @@ If the module holds no limits, the sensor is "unknown". These are the module's l
 - If persistently high after reboot, may be firmware issue
 - Check for firmware updates
 
+### CPU Load (1m, 5m, 15m)
+
+**What it measures:** How busy the ONU's processor is, averaged over 1, 5 and 15 minutes. These are Linux load averages, not percentages.
+
+**What to look for:**
+- Well below 1 is normal
+- A 15-minute value that stays high means something on the ONU keeps running
+
 ### ONU Uptime
 
 **What it measures:** Time since last reboot in seconds.
@@ -184,7 +202,7 @@ If the module holds no limits, the sensor is "unknown". These are the module's l
 - Track correlation between resets and error events
 - Frequent resets may indicate power issues or thermal problems
 
-**Last Reboot Detected** shows when the ONU last started, worked out from this value. It is an estimate and can move by a few seconds, so use the reboot count to trigger automations. **ONU Reboot Count** counts the restarts seen since the integration was loaded.
+**Last Reboot Detected** shows when the ONU last started, worked out from this value. It is an estimate and can move by a few seconds, so use the reboot count to trigger automations. **ONU Reboot Count** counts the restarts seen since the integration or the Docker bridge started.
 
 ### Ethernet Speed
 
@@ -223,6 +241,8 @@ The ONU goes through a state machine when connecting to the ISP's network.
 | 60 | O6 - Intermittent LOS | Lost signal, trying to recover |
 | 70 | O7 - Emergency Stop | Disabled by OLT (rogue ONU protection) |
 
+Other states can appear for a moment while the ONU connects.
+
 **Normal operation:** You want to see **O5.1 (Associated)** - state code 51.
 
 **If stuck in O1-O4:**
@@ -240,13 +260,13 @@ The ONU goes through a state machine when connecting to the ISP's network.
 - May happen if serial number is rejected
 - Contact ISP or verify configuration
 
-### Previous State
+### PON Previous State
 
-Shows the state before the current one. Useful for diagnosing:
+Shows the state before the current one. **O4 - Ranging** is normal: it is the last step before O5, so it stays there for as long as the link holds. Useful for diagnosing:
 - What state the ONU was in before reaching O5
 - If transitioning between O5 and O6 repeatedly = intermittent signal
 
-### Time in State
+### PON Time in State
 
 How long the ONU has been in the current state (seconds).
 - Long time in O5.1 = stable connection
@@ -256,7 +276,7 @@ How long the ONU has been in the current state (seconds).
 
 ### PON Link Drops
 
-**What it measures:** How often the fiber link went down and came back since the integration was loaded. Drops shorter than the scan interval are counted too, because the ONU reports how long the link has been up. If the link drops several times between two polls, that counts as one. ONU reboots are not counted.
+**What it measures:** How often the fiber link went down and came back since the integration or the Docker bridge started. Drops shorter than the scan interval are counted too, because the ONU reports how long the link has been up. If the link drops several times between two polls, that counts as one. ONU reboots are not counted.
 
 **What to look for:**
 - 0 is normal
@@ -264,11 +284,28 @@ How long the ONU has been in the current state (seconds).
 
 ---
 
+### PON Alarms
+
+**What it measures:** Whether the ONU itself reports an active alarm on the fiber side, such as LOS (no signal), LODS (lost sync) or LOF (lost framing). The `alarm_types` attribute lists them.
+
+- Off is normal
+- On together with a low RX Power points to the fiber or a connector
+
+---
+
+## Fiber Traffic
+
+**GEM Downstream** and **GEM Upstream** count the bytes received and sent over the fiber since the ONU started. They are counted at the fiber, so they can differ a little from what your router counts. After an ONU reboot they start again at 0, which Home Assistant's statistics handle. For traffic per hour, see the graph in the [example dashboard](Dashboard-Examples#full-dashboard).
+
+**GEM Key Errors** counts data that could not be decrypted. 0 is normal. A rising count is worth reporting to your ISP.
+
+---
+
 ## GTC Diagnostics (Error Counters)
 
 These counters track errors at the GTC (GPON Transmission Convergence) layer.
 
-### BIP Errors (Bit Interleaved Parity)
+### GTC BIP Errors (Bit Interleaved Parity)
 
 **What it measures:** Bit errors detected in downstream traffic using parity checking.
 
@@ -284,7 +321,7 @@ These counters track errors at the GTC (GPON Transmission Convergence) layer.
 3. Look for fiber damage
 4. Contact ISP if outside plant issue suspected
 
-### FEC Corrected
+### GTC FEC Corrected
 
 **What it measures:** Forward Error Correction codewords that had errors but were successfully corrected.
 
@@ -296,7 +333,7 @@ These counters track errors at the GTC (GPON Transmission Convergence) layer.
 
 **Note:** FEC corrected counts are informational. The errors were fixed automatically. High counts indicate the link is working harder to maintain quality.
 
-### FEC Uncorrected
+### GTC FEC Uncorrected
 
 **What it measures:** Errors that Forward Error Correction could NOT fix. These cause actual data loss.
 
@@ -313,18 +350,18 @@ These counters track errors at the GTC (GPON Transmission Convergence) layer.
 - Verify RX power is in acceptable range
 - Contact ISP for line testing
 
-### LODS Events (Loss of Downstream Sync)
+### GTC LODS Events (Loss of Downstream Sync)
 
 **What it measures:** Number of times the ONU lost synchronization with the OLT.
 
 | Count | Meaning |
 |-------|---------|
-| 0 | Stable connection |
+| 0 or 1 | Stable connection. 1 is common right after the ONU starts, and stays there |
 | Occasional (< 1/day) | Minor, possibly power fluctuation |
 | Frequent (> 10/day) | **Problem** - investigate signal issues |
 
 **If LODS is increasing:**
-- Each LODS event means a brief disconnect
+- Each new LODS event means a brief disconnect
 - ONU transitions to O6 state then back to O5
 - Check for intermittent signal issues
 - May indicate loose connector or fiber damage
@@ -345,6 +382,23 @@ Detected from the GPON serial number prefix. Shows which ISP provisioned the ser
 | FTRO | Frontier |
 | ALCL | Bell Canada |
 | SMBS | Bell Canada (Sagemcom) |
+| HWTC | Huawei ISP |
+| ZTEG | ZTE ISP |
+| UBNT | Ubiquiti |
+
+Any other prefix shows "Unknown". Open an issue to have yours added.
+
+### OLT Vendor
+
+The maker of the ISP's equipment at the other end of the fiber, as a four-letter code. `ALCL` is Nokia (formerly Alcatel-Lucent).
+
+### Vendor, Part Number, Hardware Revision
+
+Read from the module itself. They identify the hardware and do not change.
+
+### GPON Serial and PON Vendor ID
+
+What the ONU tells the ISP it is. GPON Serial is disabled by default because it identifies your connection: leave it out of screenshots and bug reports.
 
 ### Module Type
 
@@ -361,9 +415,31 @@ Operating mode of the PON network:
 
 The 8311 firmware version running now. **Standby Firmware Version** is the one in the other bank, as found by the firmware when it started.
 
-### Firmware Bank
+### Active Firmware Bank
 
 Which firmware bank is active (A or B). ONU typically has dual banks for safe upgrades.
+
+---
+
+## Monitoring Health
+
+These say how well the monitoring itself works, not the fiber. They start again when the integration or the Docker bridge restarts.
+
+| Sensor | What it shows | Normal |
+|--------|---------------|--------|
+| **Availability** | Share of the last 60 polls that worked | 100% |
+| **Error Rate** | Failed polls compared with successful ones, since the start | Close to 0% |
+| **Consecutive Errors** | Failed polls in a row | 0 |
+| **SSH Reconnections** | How often the SSH session had to be opened again | Rises only when something cut the connection, such as an ONU reboot or a network change |
+| **Total Updates** | Successful polls | Rises steadily |
+| **SSH Connection** | Whether the last polls reached the ONU | Connected |
+| **Bridge Uptime** (Docker only) | How long the bridge has been running | |
+
+Soon after a restart there are only a few polls to count, so a single failed one lowers Availability a lot. With 60 polls it costs about 1.7%, and it is gone after 60 more.
+
+One failed poll keeps the last values. After the second in a row, the ONU's sensors become unavailable. A refused login makes them unavailable at once.
+
+If SSH Reconnections keeps rising, or polls fail at the same minutes of every hour, the cause is usually the network and not the ONU. On a UniFi gateway, see [why the ONU disappears](UCG-Fiber-Setup#why-the-onu-disappears-dhcp-renewals).
 
 ---
 
@@ -380,19 +456,22 @@ Link Problems?
 │   └── O7 → Disabled by OLT
 │       └── Contact ISP
 │
-├── RX Power OK? (-15 to -25 dBm)
-│   ├── Too low (<-27) → Clean connectors, check cable
-│   └── No signal (-40) → Fiber disconnected
+├── RX Power OK? (-8 to -25 dBm)
+│   ├── Too low (< -25) → Clean connectors, check cable
+│   └── No signal (-40 or lower) → Fiber disconnected
 │
 ├── Errors increasing?
 │   ├── BIP/FEC Corrected → Signal marginal
 │   ├── FEC Uncorrected → Critical, check fiber
-│   └── LODS → Intermittent signal
+│   └── LODS keeps rising → Intermittent signal
 │
 └── Performance issues?
     ├── High temperature → Add cooling
     ├── Low TX power → Overheating or aging laser
-    └── Low voltage → Check power supply
+    └── Low voltage → Check the device it is plugged into
+
+Sensors unavailable, or polls failing?
+└── See Monitoring Health: usually the network, not the fiber
 ```
 
 ---
