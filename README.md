@@ -99,6 +99,8 @@ Configure via the UI - no YAML required:
 - **Port** - SSH port (usually `22`)
 - **Scan Interval** - Update frequency (10-300 seconds)
 
+To change the address or login later, open the integration's menu (⋮) and select **Reconfigure**. Your sensors and their history are kept.
+
 ### Docker Bridge
 
 All configuration via environment variables. See `.env.example` for the full list.
@@ -158,6 +160,7 @@ See [CHANGELOG.md](CHANGELOG.md) for full release history.
 
 | Version | Type | Description |
 |---------|------|-------------|
+| 2.5.0 | Integration | Reconfigure |
 | 2.4.0 | Both | One failed poll no longer makes the sensors unavailable. Docker bridge: same sensors as the integration, optional Restart button |
 | 2.3.0 | Integration | Restart button, fiber link drop counter, optical warnings, firmware versions, one failed reading no longer spoils a poll |
 | 2.2.1 | Integration | Configure dialog fix, last-reboot timestamp fix, 30 s command timeout, Marketplace metadata |

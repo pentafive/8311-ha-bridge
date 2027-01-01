@@ -90,7 +90,7 @@ If credentials change:
 2. Select it and enter the new credentials
 3. The integration reloads and reconnects
 
-**Configure** only changes the scan interval.
+To change the address, port or login yourself, open the integration's menu (⋮) and select **Reconfigure**. **Configure** only changes the scan interval.
 
 ---
 

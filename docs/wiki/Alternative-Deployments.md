@@ -132,8 +132,8 @@ See [Installation](https://github.com/pentafive/8311-ha-bridge#installation) in 
 There is no ready-made image. Build one and push it to a registry your cluster can reach:
 
 ```bash
-docker build -t REGISTRY/8311-ha-bridge:2.4.0 .
-docker push REGISTRY/8311-ha-bridge:2.4.0
+docker build -t REGISTRY/8311-ha-bridge:2.5.0 .
+docker push REGISTRY/8311-ha-bridge:2.5.0
 ```
 
 Then deploy it, with your registry in place of `REGISTRY`:
@@ -155,7 +155,7 @@ spec:
     spec:
       containers:
       - name: 8311-ha-bridge
-        image: REGISTRY/8311-ha-bridge:2.4.0
+        image: REGISTRY/8311-ha-bridge:2.5.0
         env:
         - name: WAS_110_HOST
           value: "192.168.11.1"

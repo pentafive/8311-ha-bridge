@@ -25,6 +25,25 @@
         "data": {
           "username": "Username",
           "password": "Password"
+        },
+        "data_description": {
+          "password": "Leave empty if the ONU has no password"
+        }
+      },
+      "reconfigure": {
+        "title": "Change the connection",
+        "description": "Use this for the same ONU. Its sensors and their history are kept.",
+        "data": {
+          "host": "Host",
+          "username": "Username",
+          "password": "Password",
+          "port": "SSH Port"
+        },
+        "data_description": {
+          "host": "IP address of the ONU (usually 192.168.11.1)",
+          "username": "SSH username (usually root)",
+          "port": "SSH port (usually 22)",
+          "password": "Leave empty to keep the current password"
         }
       }
     },
@@ -36,7 +55,8 @@
     },
     "abort": {
       "already_configured": "This device is already configured.",
-      "reauth_successful": "Re-authentication successful."
+      "reauth_successful": "Re-authentication successful.",
+      "reconfigure_successful": "The connection settings are saved."
     }
   },
   "options": {

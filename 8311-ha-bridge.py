@@ -22,7 +22,7 @@ from typing import Any
 
 import paho.mqtt.client as mqtt
 
-VERSION = "2.4.0"
+VERSION = "2.5.0"
 
 _LOGGER = logging.getLogger("8311-ha-bridge")
 

@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.0] - 2026-12-31
+
+### Added (integration)
+- **Reconfigure:** change the address, port, username or password without removing the integration. Your sensors and their history are kept. Leave the password empty to keep the current one.
+
+### Changed (integration)
+- The setup dialogs show dots instead of the password you type.
+- After an error, the dialogs keep what you typed, except the password.
+
+### Fixed (integration)
+- Reauthenticate accepts an empty password, for an ONU that has none.
+- The setup dialog said "Unable to connect" for a timeout. It now says that the connection timed out.
+- The setup dialog could leave an SSH session open on the ONU when its check failed.
+
 ## [2.4.0] - 2026-12-23
 
 The integration no longer blanks its sensors when a single poll fails, and the Docker/MQTT bridge now reports everything the integration does. Both read the ONU through the same code, so they stay in step.
